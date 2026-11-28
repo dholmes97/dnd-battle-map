@@ -18,6 +18,12 @@ Migration 0051 adds `creature_stat_blocks`, an optional companion row keyed by t
 
 Use one catalog ID per materially different creature definition. Once a full block exists, imports of a different source release require a distinct ID. A legacy import can omit `reference`, and an import of credits for the same source can omit `statBlock`. Both preserve any full block already saved. The catalog row, supplied reference, and supplied combat profiles commit together in D1 for each creature.
 
+### Initial source backfill
+
+Migration 0052 prepares source-only records for 985 active entries using the two historical catalog manifests and two reviewed scenario provisioning records. It matches the stored catalog ID and name and inserts only when a companion record is missing. The 17 original seed entries need individual source review. A blank release denotes an unverified version. For example, the 52 Open5e revised entries identify the SRD 5.2 family, and the exact patch is still unknown.
+
+The recorded license describes the upstream source. Each Kobold Press book’s Product Identity exclusions and required notices still need review for the specific material being reused. `LicenseRef-Unverified` flags records whose reuse grant has not been established. The [migration](../drizzle/0052_backfill_creature_sources.sql) records the source mapping and review notes.
+
 ## Retiring original catalog PNGs
 
 Original catalog PNGs may be retired only through an exact manifest created from

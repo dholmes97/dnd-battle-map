@@ -31,6 +31,47 @@ import { SCENARIO_PROVISIONING_MAX_JOBS_PER_HOUR } from "../shared/scenario-prov
 const projectRoot = new URL("../", import.meta.url);
 const migrationDirectory = new URL("../drizzle/", import.meta.url);
 
+test("catalog source backfill assigns only missing references with a matching active identity", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "battle-map-creature-sources-"));
+  const database = join(directory, "catalog.sqlite3");
+  const schema = await readFile(new URL("0051_creature_stat_blocks.sql", migrationDirectory), "utf8");
+  const migration = await readFile(new URL("0052_backfill_creature_sources.sql", migrationDirectory), "utf8");
+
+  await sqlite(database, `
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE creature_catalog (id TEXT PRIMARY KEY, name TEXT, is_active INTEGER);
+    ${schema}
+    INSERT INTO creature_catalog VALUES
+      ('srd-aboleth', 'Aboleth', 1),
+      ('srd-ape', 'Renamed Ape', 1),
+      ('srd-boar', 'Boar', 0),
+      ('srd-baboon', 'Baboon', 1),
+      ('cave-bat', 'Cave Bat', 1),
+      ('open5e-srd-2024-troll-limb', 'Troll Limb', 1),
+      ('open5e-ccdx-goreling', 'Goreling', 1);
+    INSERT INTO creature_stat_blocks (
+      creature_catalog_id, rules_family, source_release, source_title, source_locator,
+      license, stat_block_json, created_at, updated_at
+    ) VALUES ('srd-baboon', '5e-2014', '5.1', 'Retained review', 'Prior record',
+              'CC-BY-4.0', '{"formatVersion":1}', 1, 1);
+    ${migration}
+    ${migration}
+  `);
+  const rows = await query(database, `
+    SELECT creature_catalog_id || '|' || rules_family || '|' || coalesce(source_release, '') ||
+           '|' || source_title || '|' || license || '|' || coalesce(stat_block_json, '')
+    FROM creature_stat_blocks ORDER BY creature_catalog_id;
+  `);
+  assert.deepEqual(rows.split("\n"), [
+    "open5e-ccdx-goreling|5e-2014|2018|Creature Codex|OGL-1.0a|",
+    "open5e-srd-2024-troll-limb|5e-2024||System Reference Document 5.2|CC-BY-4.0|",
+    "srd-aboleth|5e-2014|5.1|System Reference Document 5.1|CC-BY-4.0|",
+    'srd-baboon|5e-2014|5.1|Retained review|CC-BY-4.0|{"formatVersion":1}',
+  ]);
+  assert.match(await query(database, "SELECT source_locator FROM creature_stat_blocks WHERE creature_catalog_id = 'srd-aboleth';"),
+    /dnd5eapi\.co\/api\/2014\/monsters\/aboleth$/);
+});
+
 test("numbered migrations build and seed a fresh database", async () => {
   const directory = await mkdtemp(join(tmpdir(), "battle-map-migrations-"));
   const database = join(directory, "fresh.sqlite3");

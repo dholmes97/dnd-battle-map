@@ -365,6 +365,13 @@
       "when": 1795887140435,
       "tag": "0051_creature_stat_blocks",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "6",
+      "when": 1795898846044,
+      "tag": "0052_backfill_creature_sources",
+      "breakpoints": true
     }
   ]
 }
