@@ -63,6 +63,8 @@ import { handleCreaturePngRetirement, retiredPngReplacement } from "./creature-p
 import { annotationGeometryIsBounded } from "../shared/annotation-geometry.ts";
 import { inspectCatalogPng, inspectCatalogWebp, type CatalogImageVariant } from "../shared/catalog-image.ts";
 import { validateCatalogActionImport } from "../shared/catalog-action-import.ts";
+import { validateCreatureReference, type CreatureReference } from "../shared/creature-stat-block.ts";
+import { findStoredCreatureBlockSources, prepareCreatureReferenceUpsert } from "./adapters/d1-creature-reference-repository.ts";
 import { indexRowsByKey } from "../shared/projection-index.ts";
 import {
   cleanCorrelationId,
@@ -861,7 +863,9 @@ async function importCreatureCatalogBatch(request: Request, env: Env, storage: R
     walk: number; fly: number | null; swim: number | null; climb: number | null; burrow: number | null;
     assetKey: string; tokenAsset: string; thumbnailAsset: string; original: Uint8Array; thumbnail: Uint8Array;
     actions: Array<{ id: string; values: NonNullable<ReturnType<typeof validateCombatActionValues>>; sourceRef: string }> | null;
+    reference: CreatureReference | null;
   }> = [];
+  const ids = new Set<string>();
   let decodedImageBytes = 0;
   for (const raw of entries) {
     if (!raw || typeof raw !== "object") return json({ error: "Every catalog entry must be an object." }, { status: 400 });
@@ -875,6 +879,11 @@ async function importCreatureCatalogBatch(request: Request, env: Env, storage: R
     const armorClass = Math.trunc(Number(entry.armorClass));
     const challengeRating = cleanText(entry.challengeRating, 12) || null;
     const hitDice = cleanText(entry.hitDice, 24) || null;
+    const reference = entry.reference === undefined ? null : validateCreatureReference(entry.reference);
+    if (entry.reference !== undefined && (!reference ||
+      (reference.statBlock?.sizeOptions && (!size || !reference.statBlock.sizeOptions.includes(size))))) {
+      return json({ error: `Invalid creature reference for ${name || id || "an entry"}.` }, { status: 400 });
+    }
     const speeds = entry.speeds && typeof entry.speeds === "object" ? entry.speeds as Record<string, unknown> : {};
     const walk = cleanCatalogSpeed(speeds.walk ?? entry.defaultSpeed, true);
     const fly = cleanCatalogSpeed(speeds.fly);
@@ -912,6 +921,8 @@ async function importCreatureCatalogBatch(request: Request, env: Env, storage: R
         !Number.isFinite(armorClass) || armorClass < 1 || armorClass > 40 || walk === null || !original || !thumbnail) {
       return json({ error: `Invalid catalog metadata or images for ${name || id || "an entry"}.` }, { status: 400 });
     }
+    if (ids.has(id)) return json({ error: `Duplicate catalog ID ${id}.` }, { status: 400 });
+    ids.add(id);
     decodedImageBytes += original.byteLength + thumbnail.byteLength;
     if (decodedImageBytes > CATALOG_IMPORT_MAX_DECODED_BYTES) {
       return json({ error: "The decoded catalog image batch is too large." }, { status: 413 });
@@ -920,7 +931,18 @@ async function importCreatureCatalogBatch(request: Request, env: Env, storage: R
     const tokenAsset = `/creature-assets/${assetKey}`;
     prepared.push({ id, name, family, creatureType, size, defaultHp, hitDice, armorClass, challengeRating,
       walk, fly, swim, climb, burrow, assetKey, tokenAsset,
-      thumbnailAsset: `${tokenAsset}?variant=thumbnail&v=3`, original, thumbnail, actions });
+      thumbnailAsset: `${tokenAsset}?variant=thumbnail&v=3`, original, thumbnail, actions, reference });
+  }
+  const references = prepared.flatMap(({ id, reference }) => reference ? [{ id, source: reference.source }] : []);
+  if (references.length > 0) {
+    const stored = await findStoredCreatureBlockSources(env.DB, references.map(({ id }) => id));
+    for (const { id, source } of references) {
+      const previous = stored.get(id);
+      if (previous && (previous.rules_family !== source.rulesFamily ||
+        previous.source_release !== source.release || previous.source_title !== source.title)) {
+        return json({ error: `Use a distinct catalog ID for another source release of ${id}.` }, { status: 409 });
+      }
+    }
   }
   const catalogCount = await env.DB.prepare("SELECT COUNT(*) AS value FROM creature_catalog")
     .first<{ value: number }>();
@@ -946,7 +968,7 @@ async function importCreatureCatalogBatch(request: Request, env: Env, storage: R
       }),
     ]);
     sortOrder += 10;
-    await env.DB.prepare(
+    const catalogWrite = env.DB.prepare(
       `INSERT INTO creature_catalog
        (id, name, family, creature_type, size, default_hp, hit_dice, armor_class, challenge_rating,
         default_speed, walk_speed, fly_speed, swim_speed, climb_speed, burrow_speed, source_asset,
@@ -963,9 +985,17 @@ async function importCreatureCatalogBatch(request: Request, env: Env, storage: R
     ).bind(creature.id, creature.name, creature.family, creature.creatureType, creature.size,
       creature.defaultHp, creature.hitDice, creature.armorClass, creature.challengeRating,
       creature.walk, creature.walk, creature.fly, creature.swim, creature.climb, creature.burrow,
-      `r2://${creature.assetKey}`, creature.tokenAsset, creature.thumbnailAsset, sortOrder, now, now).run();
+      `r2://${creature.assetKey}`, creature.tokenAsset, creature.thumbnailAsset, sortOrder, now, now);
+    if (!creature.reference && creature.actions === null) {
+      await catalogWrite.run();
+      continue;
+    }
+    const statements = [catalogWrite];
+    if (creature.reference) {
+      statements.push(prepareCreatureReferenceUpsert(env.DB, creature.id, creature.reference, now));
+    }
     if (creature.actions !== null) {
-      await env.DB.batch([
+      statements.push(
         env.DB.prepare("DELETE FROM combat_action_profiles WHERE creature_catalog_id = ?").bind(creature.id),
         ...creature.actions.map((action, index) => env.DB.prepare(
           `INSERT INTO combat_action_profiles
@@ -982,8 +1012,9 @@ async function importCreatureCatalogBatch(request: Request, env: Env, storage: R
           action.values.alternateDamage ? JSON.stringify(action.values.alternateDamage) : null,
           JSON.stringify(action.values.extraDamage ?? []), action.sourceRef, index, now, now,
         )),
-      ]);
+      );
     }
+    await env.DB.batch(statements);
   }
   const total = await env.DB.prepare("SELECT COUNT(*) AS count FROM creature_catalog WHERE is_active = 1")
     .first<{ count: number }>();

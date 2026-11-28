@@ -8,6 +8,16 @@ This work includes material from the System Reference Document 5.1/5.2 by Wizard
 
 Production imports use `scripts/import-creature-batch.mjs`, one to ten creatures per manifest. `CATALOG_IMPORT_TOKEN` is a Sites secret and must never be written to the repository.
 
+## Stat blocks and source credits
+
+Migration 0051 adds `creature_stat_blocks`, an optional companion row keyed by the existing catalog ID. Legacy rows work without a companion. To submit one, add a `reference` object to a creature in the ordinary batch manifest.
+
+- **`reference.source`** requires `rulesFamily`, `title`, `license`, and at least one of `url` or `locator`. It also accepts `release`, `publisher`, `attribution`, and `adaptationNotes`. Use an exact release such as `5.2.1` for a full block. A source-only entry can omit an unverified release or set it to null. Use the publisher’s notice for the source identified in that record. [Wizards SRD releases and credits](https://www.dndbeyond.com/srd)
+- **`reference.statBlock`** is optional. Format version 1 requires `formatVersion: 1`, `alignment`, and `abilities` with `str`, `dex`, `con`, `int`, `wis`, and `cha`. Each ability has `score`, `modifier`, and `save` integers. Use `rulesFamily: "5e-2024"` for an SRD 5.2.1 block and supply `initiative` as `{ modifier, score }`. The format supports proficiency bonus, XP and lair XP, size options, tags, skills, senses, languages, defenses, gear, and qualifiers on AC, HP, and speed. [Typed format and validation](../shared/creature-stat-block.ts)
+- **Traits and action sections** use arrays of `{ name, text, usage? }`. Preserve recharge, trigger, targeting, save, and spellcasting details in the text. There are separate fields for traits, actions, bonus actions, reactions, legendary actions, lair actions, and regional effects. The full reference is available in D1. Executable attack profiles still use the manifest’s top-level `actions` field. [Example import fixture](../tests/creature-reference-import.test.mjs)
+
+Use one catalog ID per materially different creature definition. Once a full block exists, imports of a different source release require a distinct ID. A legacy import can omit `reference`, and an import of credits for the same source can omit `statBlock`. Both preserve any full block already saved. The catalog row, supplied reference, and supplied combat profiles commit together in D1 for each creature.
+
 ## Retiring original catalog PNGs
 
 Original catalog PNGs may be retired only through an exact manifest created from

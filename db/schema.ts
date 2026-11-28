@@ -386,6 +386,32 @@ export const creatureCatalog = sqliteTable(
   ],
 );
 
+export const creatureStatBlocks = sqliteTable(
+  "creature_stat_blocks",
+  {
+    creatureCatalogId: text("creature_catalog_id").primaryKey().notNull().references(() => creatureCatalog.id, { onDelete: "cascade" }),
+    rulesFamily: text("rules_family").notNull(),
+    sourceRelease: text("source_release"),
+    sourceTitle: text("source_title").notNull(),
+    sourcePublisher: text("source_publisher"),
+    sourceUrl: text("source_url"),
+    sourceLocator: text("source_locator"),
+    license: text("license").notNull(),
+    attribution: text("attribution"),
+    adaptationNotes: text("adaptation_notes"),
+    statBlockJson: text("stat_block_json"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [
+    check("creature_stat_blocks_source_location", sql`${table.sourceUrl} IS NOT NULL OR ${table.sourceLocator} IS NOT NULL`),
+    check("creature_stat_blocks_document", sql`${table.statBlockJson} IS NULL OR (
+      ${table.sourceRelease} IS NOT NULL AND json_valid(${table.statBlockJson}) AND
+      length(CAST(${table.statBlockJson} AS BLOB)) <= 49152
+    )`),
+  ],
+);
+
 export const creatureAssetVariants = sqliteTable(
   "creature_asset_variants",
   {

@@ -15,6 +15,7 @@ import {
   MAX_CHAT_MESSAGES_PER_ENCOUNTER,
   MAX_CATALOG_ENTRIES,
   MAX_CATALOG_ASSET_VARIANTS,
+  MAX_CREATURE_STAT_BLOCK_BYTES,
   MAX_EFFECTS_PER_ENCOUNTER,
   MAX_EFFECTS_PER_TOKEN,
   MAX_HANDOUT_ROWS_PER_ENCOUNTER,
@@ -124,6 +125,7 @@ test("numbered migrations build and seed a fresh database", async () => {
   assert.equal(await query(database, "SELECT COUNT(*) FROM pragma_table_info('tokens') WHERE name = 'altitude';"), "1");
   assert.equal(await query(database, "SELECT COUNT(*) FROM pragma_table_info('tokens') WHERE name IN ('fly_speed', 'swim_speed', 'climb_speed', 'burrow_speed');"), "4");
   assert.equal(await query(database, "SELECT COUNT(*) FROM creature_catalog;"), "17");
+  assert.equal(await query(database, "SELECT COUNT(*) FROM creature_stat_blocks;"), "0");
   assert.equal(await query(database, "SELECT COUNT(*) FROM scenario_provisioning_jobs;"), "0");
   assert.equal(await query(database, "SELECT COUNT(*) FROM scenario_provisioning_assets;"), "0");
   assert.equal(await query(database, "SELECT COUNT(*) FROM scenario_provisioning_mail_replies;"), "0");
@@ -434,6 +436,8 @@ test("resource-limit migration constants stay aligned with application policies"
   assert.match(migration, new RegExp("FROM `creature_catalog`\\) >= " + MAX_CATALOG_ENTRIES));
   const catalogAssetMigration = await readFile(new URL("../drizzle/0039_slippery_steve_rogers.sql", import.meta.url), "utf8");
   assert.match(catalogAssetMigration, new RegExp("FROM `creature_asset_variants`\\) >= " + MAX_CATALOG_ASSET_VARIANTS));
+  const statBlockMigration = await readFile(new URL("../drizzle/0051_creature_stat_blocks.sql", import.meta.url), "utf8");
+  assert.match(statBlockMigration, new RegExp(`AS BLOB\\)\\) <= ${MAX_CREATURE_STAT_BLOCK_BYTES}\\b`));
   const mapMigration = await readFile(new URL("../drizzle/0028_volatile_bruce_banner.sql", import.meta.url), "utf8");
   assert.match(mapMigration, new RegExp("FROM `map_images`\\) >= " + MAX_MAP_IMAGES));
   const campaignMigration = await readFile(new URL("../drizzle/0029_wonderful_sentinel.sql", import.meta.url), "utf8");
