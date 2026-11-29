@@ -128,19 +128,22 @@ export async function updateToken(context: TokenEffectCommandContext<"update-tok
   if (!token) return commandError("Token not found.", 404);
   if (!await context.canControl(token)) return commandError("You cannot edit this token.", 403);
   const isCone = token.kind === SPELL_EFFECT_KIND && token.art_asset === SPELL_CONE_ART;
-  const { spellConeDirection, spellConeDirectionHint, spellConeRange } = context.payload;
-  if (!isCone && (context.payload.spellCone || spellConeDirection !== undefined || spellConeDirectionHint !== undefined || spellConeRange !== undefined)) {
+  const { spellConeDirection, spellConeDirectionHint, spellConeRange, spellConeAngle } = context.payload;
+  const changesCone = context.payload.spellCone || spellConeDirection !== undefined || spellConeRange !== undefined ||
+    spellConeAngle !== undefined || spellConeDirectionHint !== undefined;
+  if (!isCone && changesCone) {
     return commandError("Only Spell Cone supports cone geometry.", 400);
   }
   if (spellConeDirectionHint !== undefined && context.participant.role !== "dm") {
     return commandError("Only the DM can change the cone's direction hint.", 403);
   }
   const storedCone = isCone ? readSpellCone(token.spell_cone_json) : null;
-  const spellCone = storedCone && (context.payload.spellCone || spellConeDirection !== undefined || spellConeDirectionHint !== undefined || spellConeRange !== undefined)
+  const spellCone = storedCone && changesCone
     ? {
         ...storedCone,
         ...context.payload.spellCone,
         rangeFeet: spellConeRange ?? context.payload.spellCone?.rangeFeet ?? storedCone.rangeFeet,
+        angleDegrees: spellConeAngle ?? context.payload.spellCone?.angleDegrees ?? storedCone.angleDegrees,
         directionDegrees: spellConeDirection ?? context.payload.spellCone?.directionDegrees ?? storedCone.directionDegrees,
         directionHint: (spellConeDirectionHint ?? storedCone.directionHint) || undefined,
       }

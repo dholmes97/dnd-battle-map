@@ -50,16 +50,22 @@ import {
   MAX_SPELL_CONE_RANGE_FEET,
   spellConeFrontOffset,
   spellConeBoundaryDistance,
-  SPELL_CONE_ART,
   SPELL_CONE_HANDLE_RADIUS_PX,
   SPELL_EFFECT_KIND,
   pointInSpellCone,
+  resizeSpellAreaFromDrag,
+  resizeSpellConeAngle,
   rotateSpellConeDirection,
+  spellAreaHalfExtent,
+  spellAreaResizeOffset,
   spellConeCornerOffsets,
   spellConeGeometry,
+  spellConeSpreadHandles,
   spellEffectByArt,
   spellEffectById,
   type SpellEffectDefinition,
+  type SpellAreaSize,
+  type SpellCone,
 } from "@/shared/spell-effects";
 
 type TokenDragGesture = {
@@ -73,18 +79,18 @@ type TokenDragGesture = {
   allowAltitude: boolean;
 };
 
-type ConeRotationGesture = {
-  kind: "rotate" | "resize";
+type ConeEdit = { kind: "rotate" } | { kind: "range" } | { kind: "spread"; side: -1 | 1 };
+
+type SpellShapeGesture = {
   pointerId: number;
   tokenId: string;
   origin: MapPoint;
   altitude: number;
   startVector: MapPoint;
-  startDirection: number;
-  startRange: number;
-  latestRange: number;
-  latestDirection: number;
-};
+} & (
+  | { kind: "cone"; edit: ConeEdit; cone: SpellCone }
+  | { kind: "area"; shape: "circle" | "square"; size: SharedToken["size"] }
+);
 
 type PanGesture = {
   pointerId: number;
@@ -161,6 +167,8 @@ type UseBattleMapGesturesInput = {
   onMoveToken: (tokenId: string, point: MapPoint & { altitude: number }) => void | Promise<void>;
   onRotateSpellCone: (token: SharedToken, directionDegrees: number) => void;
   onResizeSpellCone: (token: SharedToken, rangeFeet: number) => void;
+  onSetSpellConeAngle: (token: SharedToken, angleDegrees: number) => void;
+  onResizeSpellEffect: (token: SharedToken, spell: SpellEffectDefinition, size: SpellAreaSize) => void;
   onAddAnnotation: (type: AnnotationMode, start: MapPoint, end?: MapPoint) => void | Promise<void>;
   onRemoveAnnotation: (annotation: SharedAnnotation) => void;
   onUpdateSharedFog: (polygon: MapPoint[]) => void;
@@ -184,6 +192,28 @@ function pointerToMap(
     y: geometry.panY + (clientY - rect.top - geometry.offsetY) / geometry.cellSize,
   };
   return radius === null ? point : clampMapPoint(state.grid, point, radius);
+}
+
+function coneEditAtPoint(cone: SpellCone, feetPerCell: number, point: MapPoint, hitRadius: number, creatureHit: boolean): ConeEdit | null {
+  const geometry = spellConeGeometry(cone, feetPerCell);
+  const handles: { offset: MapPoint; edit: ConeEdit }[] = [
+    { offset: spellConeFrontOffset(cone, feetPerCell), edit: { kind: "range" } },
+  ];
+  if (!creatureHit) {
+    for (const offset of spellConeCornerOffsets(geometry)) handles.push({ offset, edit: { kind: "rotate" } });
+    for (const offset of spellConeSpreadHandles(geometry)) handles.push({ offset, edit: { kind: "spread", side: offset.side } });
+  }
+  let nearest: ConeEdit | null = null;
+  const distanceToTip = Math.hypot(point.x, point.y);
+  let nearestDistance = Math.min(hitRadius, distanceToTip);
+  for (const { offset, edit } of handles) {
+    const distance = Math.hypot(point.x - offset.x, point.y - offset.y);
+    if (distance < nearestDistance) { nearest = edit; nearestDistance = distance; }
+  }
+  if (nearest) return nearest;
+  if (!creatureHit && distanceToTip > hitRadius * 2 &&
+      spellConeBoundaryDistance(cone, feetPerCell, point) <= hitRadius) return { kind: "rotate" };
+  return null;
 }
 
 function suppressNativeDragGhost(dataTransfer: DataTransfer) {
@@ -230,6 +260,8 @@ export function useBattleMapGestures({
   onMoveToken,
   onRotateSpellCone,
   onResizeSpellCone,
+  onSetSpellConeAngle,
+  onResizeSpellEffect,
   onAddAnnotation,
   onRemoveAnnotation,
   onUpdateSharedFog,
@@ -251,7 +283,7 @@ export function useBattleMapGestures({
   const [keyboardDrawStart, setKeyboardDrawStart] = useState<MapPoint | null>(null);
   const [keyboardFogEditing, setKeyboardFogEditing] = useState(false);
   const [keyboardStatus, setKeyboardStatus] = useState("");
-  const dragGestureRef = useRef<TokenDragGesture | ConeRotationGesture | null>(null);
+  const dragGestureRef = useRef<TokenDragGesture | SpellShapeGesture | null>(null);
   const panGestureRef = useRef<PanGesture | null>(null);
   const annotationStartRef = useRef<{ pointerId: number; point: MapPoint } | null>(null);
   const fogVertexGestureRef = useRef<FogVertexGesture | null>(null);
@@ -261,10 +293,11 @@ export function useBattleMapGestures({
   const suppressTouchUntilReleaseRef = useRef(false);
   const viewportRef = useRef(viewport);
   const stateRef = useRef(state);
-  const rotatableCone = movementEnabled && annotationMode === "move" && !editingSharedFog && !armedCreatureId && !armedSpellId
+  const editableSpell = movementEnabled && annotationMode === "move" && !editingSharedFog && !armedCreatureId && !armedSpellId
     ? state?.tokens.find((token) => token.id === selectedTokenId && token.kind === SPELL_EFFECT_KIND &&
-      token.artAsset === SPELL_CONE_ART && token.controlledByViewer && !isTokenPendingCreation(token.id) && canMoveToken(token))
+      token.controlledByViewer && !isTokenPendingCreation(token.id) && canMoveToken(token))
     : undefined;
+  const editableShape = spellEffectByArt(editableSpell?.artAsset ?? null)?.shape;
 
   const clearKeyboardInteraction = useCallback(() => {
     setKeyboardCursor(null);
@@ -548,10 +581,10 @@ export function useBattleMapGestures({
         return distance >= outerRadius * 0.72 && distance <= outerRadius * 1.08;
       }
       if (spell?.shape === "square") {
-        const halfSize = radius * 1.16;
-        return Math.abs(point.x - token.x) * geometry.cellSize <= halfSize && Math.abs(point.y - token.y) * geometry.cellSize <= halfSize;
+        const halfSize = spellAreaHalfExtent(token.size) * geometry.cellSize;
+        return Math.abs(deltaX) <= halfSize && Math.abs(deltaY) <= halfSize;
       }
-      if (spell?.shape === "circle") return distance <= radius * 1.16;
+      if (spell?.shape === "circle") return distance <= spellAreaHalfExtent(token.size) * geometry.cellSize;
       return distance <= radius;
     });
     const hitToken = hitTokens.find((token) => token.kind !== SPELL_EFFECT_KIND) ?? hitTokens[0];
@@ -592,32 +625,28 @@ export function useBattleMapGestures({
       else void onAddAnnotation(annotationMode, point);
       return;
     }
-    if (rotatableCone && !dragGestureRef.current) {
-      const pointer = pointerToMap(event.currentTarget, state, viewport, event.clientX, event.clientY, null);
-      const startVector = { x: pointer.x - rotatableCone.x, y: pointer.y - rotatableCone.y };
-      const cone = rotatableCone.spellCone ?? DEFAULT_SPELL_CONE;
-      const corners = spellConeCornerOffsets(spellConeGeometry(cone, state.grid.feetPerCell));
-      const hitRadius = SPELL_CONE_HANDLE_RADIUS_PX + (event.pointerType === "touch" ? 8 : 3);
-      const front = spellConeFrontOffset(cone, state.grid.feetPerCell);
-      const resize = Math.hypot(startVector.x - front.x, startVector.y - front.y) * geometry.cellSize <= hitRadius;
-      const edge = spellConeBoundaryDistance(cone, state.grid.feetPerCell, startVector) * geometry.cellSize <= hitRadius;
-      const creatureHit = hitToken && hitToken.kind !== SPELL_EFFECT_KIND;
-      if (resize || (!creatureHit && Math.hypot(startVector.x, startVector.y) * geometry.cellSize > hitRadius * 2 &&
-          (edge || corners.some((corner) => Math.hypot(startVector.x - corner.x, startVector.y - corner.y) * geometry.cellSize <= hitRadius)))) {
+    if (editableSpell && editableShape && !dragGestureRef.current) {
+      const origin = { x: editableSpell.x, y: editableSpell.y };
+      const startVector = { x: point.x - origin.x, y: point.y - origin.y };
+      const hitRadius = (SPELL_CONE_HANDLE_RADIUS_PX + (event.pointerType === "touch" ? 8 : 3)) / geometry.cellSize;
+      const creatureHit = Boolean(hitToken && hitToken.kind !== SPELL_EFFECT_KIND);
+      const base = { pointerId: event.pointerId, tokenId: editableSpell.id, origin, altitude: editableSpell.altitude, startVector };
+      let gesture: SpellShapeGesture | null = null;
+      if (editableShape === "cone") {
+        const cone = editableSpell.spellCone ?? DEFAULT_SPELL_CONE;
+        const edit = coneEditAtPoint(cone, state.grid.feetPerCell, startVector, hitRadius, creatureHit);
+        if (edit) gesture = { ...base, kind: "cone", cone, edit };
+      } else if (!creatureHit) {
+        const handle = spellAreaResizeOffset(editableShape, editableSpell.size);
+        const distance = Math.hypot(startVector.x - handle.x, startVector.y - handle.y);
+        if (distance <= hitRadius && distance < Math.hypot(startVector.x, startVector.y)) {
+          gesture = { ...base, kind: "area", shape: editableShape, size: editableSpell.size };
+        }
+      }
+      if (gesture) {
         event.preventDefault();
         event.currentTarget.setPointerCapture(event.pointerId);
-        dragGestureRef.current = {
-          kind: resize ? "resize" : "rotate",
-          pointerId: event.pointerId,
-          tokenId: rotatableCone.id,
-          origin: { x: rotatableCone.x, y: rotatableCone.y },
-          altitude: rotatableCone.altitude,
-          startVector,
-          startDirection: cone.directionDegrees,
-          startRange: cone.rangeFeet,
-          latestRange: cone.rangeFeet,
-          latestDirection: cone.directionDegrees,
-        };
+        dragGestureRef.current = gesture;
         setDragging(true);
         return;
       }
@@ -672,21 +701,27 @@ export function useBattleMapGestures({
     return clampMapPoint(state.grid, { x: pointer.x - gesture.grabOffset.x, y: pointer.y - gesture.grabOffset.y }, radius);
   };
 
-  const updateConeRotation = (gesture: ConeRotationGesture, event: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (state) {
-      const point = pointerToMap(event.currentTarget, state, viewport, event.clientX, event.clientY, null);
-      const vector = { x: point.x - gesture.origin.x, y: point.y - gesture.origin.y };
-      if (Math.hypot(vector.x, vector.y) >= 0.1) {
-        if (gesture.kind === "resize") {
-          const direction = (gesture.startDirection - 90) * Math.PI / 180;
-          const projection = vector.x * Math.cos(direction) + vector.y * Math.sin(direction);
-          gesture.latestRange = Math.max(5, Math.min(MAX_SPELL_CONE_RANGE_FEET, Math.round(projection * state.grid.feetPerCell)));
-        } else {
-          gesture.latestDirection = rotateSpellConeDirection(gesture.startDirection, gesture.startVector, vector);
-        }
-      }
+  const spellShapePreview = (gesture: SpellShapeGesture, event: ReactPointerEvent<HTMLCanvasElement>): TokenPreview | null => {
+    if (!state) return null;
+    const point = pointerToMap(event.currentTarget, state, viewport, event.clientX, event.clientY, null);
+    const vector = { x: point.x - gesture.origin.x, y: point.y - gesture.origin.y };
+    const delta = { x: vector.x - gesture.startVector.x, y: vector.y - gesture.startVector.y };
+    const base = { tokenId: gesture.tokenId, ...gesture.origin, altitude: gesture.altitude };
+    if (gesture.kind === "area") {
+      const spellAreaSize = resizeSpellAreaFromDrag(gesture.shape, gesture.size, delta);
+      return { ...base, ...clampMapPoint(state.grid, gesture.origin, tokenRadiusCells(spellAreaSize)), spellAreaSize };
     }
-    return gesture.latestDirection;
+    const { cone, edit } = gesture;
+    if (edit.kind === "range") {
+      const { direction } = spellConeGeometry(cone, state.grid.feetPerCell);
+      const projection = delta.x * Math.cos(direction) + delta.y * Math.sin(direction);
+      const range = Math.round(cone.rangeFeet + projection * state.grid.feetPerCell);
+      return { ...base, spellConeRange: Math.max(5, Math.min(MAX_SPELL_CONE_RANGE_FEET, range)) };
+    }
+    if (Math.hypot(vector.x, vector.y) < 0.1) return null;
+    return edit.kind === "spread"
+      ? { ...base, spellConeAngle: resizeSpellConeAngle(cone, edit.side, gesture.startVector, vector) }
+      : { ...base, spellConeDirection: rotateSpellConeDirection(cone.directionDegrees, gesture.startVector, vector) };
   };
 
   const onCanvasPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -749,9 +784,7 @@ export function useBattleMapGestures({
     if (!gesture || gesture.pointerId !== event.pointerId) return;
     event.preventDefault();
     if (gesture.kind !== "move") {
-      updateConeRotation(gesture, event);
-      setPreview({ tokenId: gesture.tokenId, ...gesture.origin, altitude: gesture.altitude,
-        spellConeDirection: gesture.latestDirection, spellConeRange: gesture.latestRange });
+      setPreview(spellShapePreview(gesture, event));
       return;
     }
     gesture.latest = dragPoint(event.currentTarget, gesture, event.clientX, event.clientY);
@@ -799,17 +832,26 @@ export function useBattleMapGestures({
     if (!gesture || gesture.pointerId !== event.pointerId) return;
     event.preventDefault();
     if (gesture.kind !== "move") {
-      const direction = updateConeRotation(gesture, event);
+      const edit = spellShapePreview(gesture, event);
       dragGestureRef.current = null;
       setDragging(false);
       setPreview(null);
       if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-      if (rotatableCone?.id === gesture.tokenId) {
-        if (gesture.kind === "resize" && gesture.latestRange !== gesture.startRange) {
-          onResizeSpellCone(rotatableCone, gesture.latestRange);
-        } else if (gesture.kind === "rotate" && direction !== gesture.startDirection &&
-            direction !== (rotatableCone.spellCone ?? DEFAULT_SPELL_CONE).directionDegrees) {
-          onRotateSpellCone(rotatableCone, direction);
+      if (edit && editableSpell?.id === gesture.tokenId) {
+        const spell = spellEffectByArt(editableSpell.artAsset);
+        if (gesture.kind === "area") {
+          if (spell && edit.spellAreaSize !== undefined && edit.spellAreaSize !== gesture.size) {
+            onResizeSpellEffect(editableSpell, spell, edit.spellAreaSize);
+          }
+        } else {
+          const cone = editableSpell.spellCone ?? DEFAULT_SPELL_CONE;
+          if (edit.spellConeRange !== undefined && edit.spellConeRange !== gesture.cone.rangeFeet && edit.spellConeRange !== cone.rangeFeet) {
+            onResizeSpellCone(editableSpell, edit.spellConeRange);
+          } else if (edit.spellConeDirection !== undefined && edit.spellConeDirection !== gesture.cone.directionDegrees && edit.spellConeDirection !== cone.directionDegrees) {
+            onRotateSpellCone(editableSpell, edit.spellConeDirection);
+          } else if (edit.spellConeAngle !== undefined && edit.spellConeAngle !== gesture.cone.angleDegrees && edit.spellConeAngle !== cone.angleDegrees) {
+            onSetSpellConeAngle(editableSpell, edit.spellConeAngle);
+          }
         }
       }
       return;
@@ -1205,7 +1247,7 @@ export function useBattleMapGestures({
   return {
     canvasRef,
     preview,
-    coneHandlesTokenId: rotatableCone?.id ?? null,
+    spellHandlesTokenId: editableShape ? editableSpell?.id ?? null : null,
     dragOrigin,
     dragging,
     placementPreview,

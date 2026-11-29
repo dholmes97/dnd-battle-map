@@ -1,4 +1,4 @@
-import type { CreatureSize } from "./creature-library";
+import { tokenRadiusCells, type CreatureSize } from "./creature-library.ts";
 
 export const SPELL_EFFECT_KIND = "spell-effect";
 export const SPELL_CONE_ART = "shape:spell-cone";
@@ -89,13 +89,17 @@ export function parseSpellCone(value: unknown): SpellCone | null {
   if (!value || typeof value !== "object") return null;
   const { rangeFeet, angleDegrees, directionDegrees } = value as Record<string, unknown>;
   if (!wholeNumberInRange(rangeFeet, 5, MAX_SPELL_CONE_RANGE_FEET) ||
-      !wholeNumberInRange(angleDegrees, 1, MAX_SPELL_CONE_ANGLE_DEGREES) ||
+      !isSpellConeAngle(angleDegrees) ||
       !isSpellConeDirection(directionDegrees)) return null;
   return { rangeFeet, angleDegrees, directionDegrees };
 }
 
 export function isSpellConeDirection(value: unknown): value is number {
   return wholeNumberInRange(value, 0, 359);
+}
+
+export function isSpellConeAngle(value: unknown): value is number {
+  return wholeNumberInRange(value, 1, MAX_SPELL_CONE_ANGLE_DEGREES);
 }
 
 export function readSpellCone(serialized: string | null | undefined): SpellCone & { directionHint?: true } {
@@ -129,6 +133,14 @@ export function spellConeCornerOffsets({ radius, start, end }: ReturnType<typeof
   return [start, end].map((angle) => ({ x: radius * Math.cos(angle), y: radius * Math.sin(angle) }));
 }
 
+export function spellConeSpreadHandles(geometry: ReturnType<typeof spellConeGeometry>) {
+  const radius = geometry.radius * 0.62;
+  return ([-1, 1] as const).map((side) => {
+    const angle = side < 0 ? geometry.start : geometry.end;
+    return { x: radius * Math.cos(angle), y: radius * Math.sin(angle), side };
+  });
+}
+
 export function spellConeFrontOffset(cone: SpellCone, feetPerCell: number) {
   const { radius, direction } = spellConeGeometry(cone, feetPerCell);
   return { x: radius * Math.cos(direction), y: radius * Math.sin(direction) };
@@ -149,6 +161,16 @@ export function spellConeBoundaryDistance(cone: SpellCone, feetPerCell: number, 
 export function rotateSpellConeDirection(directionDegrees: number, start: { x: number; y: number }, current: { x: number; y: number }) {
   const turn = Math.atan2(current.y, current.x) - Math.atan2(start.y, start.x);
   return ((Math.round(directionDegrees + turn * 180 / Math.PI) % 360) + 360) % 360;
+}
+
+export function resizeSpellConeAngle(cone: SpellCone, side: -1 | 1, start: { x: number; y: number }, current: { x: number; y: number }) {
+  const direction = (cone.directionDegrees - 90) * Math.PI / 180;
+  const offset = (point: { x: number; y: number }) => {
+    const angle = Math.atan2(point.y, point.x) - direction;
+    return Math.atan2(Math.sin(angle), Math.cos(angle));
+  };
+  const spread = Math.round(cone.angleDegrees + side * (offset(current) - offset(start)) * 360 / Math.PI);
+  return Math.max(1, Math.min(MAX_SPELL_CONE_ANGLE_DEGREES, spread));
 }
 
 export function pointInSpellCone(cone: SpellCone, feetPerCell: number, dx: number, dy: number): boolean {
@@ -172,6 +194,23 @@ export function isSpellAreaSize(value: unknown): value is SpellAreaSize {
 
 export function spellAreaDiameter(size: CreatureSize): number {
   return SPELL_AREA_DIAMETERS[size as SpellAreaSize] ?? 5;
+}
+
+export function spellAreaHalfExtent(size: CreatureSize): number {
+  return tokenRadiusCells(size) * 1.16;
+}
+
+export function spellAreaResizeOffset(shape: "circle" | "square", size: CreatureSize) {
+  const extent = spellAreaHalfExtent(size);
+  const axisOffset = shape === "square" ? extent : extent * Math.SQRT1_2;
+  return { x: axisOffset, y: axisOffset };
+}
+
+export function resizeSpellAreaFromDrag(shape: "circle" | "square", size: CreatureSize, delta: { x: number; y: number }): SpellAreaSize {
+  const handle = spellAreaResizeOffset(shape, size);
+  const steps = spellAreaDiameter(size) / 5;
+  const nextSteps = Math.round(steps * (1 + (delta.x + delta.y) / (2 * handle.x)));
+  return SPELL_AREA_SIZES[Math.max(1, Math.min(SPELL_AREA_SIZES.length, nextSteps)) - 1];
 }
 
 export function isSpellShapeArt(value: string | null): boolean {

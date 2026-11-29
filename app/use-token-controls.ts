@@ -334,6 +334,15 @@ export function useTokenControls({ participant, state, sync, setError, setNotice
     );
   };
 
+  const setSpellConeAngle = (token: SharedToken, angleDegrees: number) => {
+    void sync.runOptimisticCommand(
+      "update-token", { tokenId: token.id, spellConeAngle: angleDegrees },
+      (current) => ({ ...current, tokens: current.tokens.map((item) => item.id === token.id
+        ? { ...item, spellCone: { ...(item.spellCone ?? DEFAULT_SPELL_CONE), angleDegrees } } : item) }),
+      `Spell Cone spread set to ${angleDegrees}°.`,
+    );
+  };
+
   const saveAltitude = async (token: SharedToken) => {
     const draft = altitudeDrafts[token.id];
     if (draft === undefined) return;
@@ -366,7 +375,7 @@ export function useTokenControls({ participant, state, sync, setError, setNotice
     concentrationReminder, dismissConcentrationReminder: () => setConcentrationReminder(null),
     requireConcentrationCheck: (token: SharedToken) => setConcentrationReminder({ id: crypto.randomUUID(), tokenId: token.id, tokenName: token.name }),
     saveInitiative, splitInitiativePack, saveInitiativeGroup, addEffectToToken,
-    applyHpToToken, syncBeyond20Hp, saveTemporaryHp, removeEffectFromToken, discardTokenDetails, saveTokenDetails, resizeSpellEffect, configureSpellCone, rotateSpellCone, resizeSpellCone, saveAltitude,
+    applyHpToToken, syncBeyond20Hp, saveTemporaryHp, removeEffectFromToken, discardTokenDetails, saveTokenDetails, resizeSpellEffect, configureSpellCone, rotateSpellCone, resizeSpellCone, setSpellConeAngle, saveAltitude,
   };
 }
 

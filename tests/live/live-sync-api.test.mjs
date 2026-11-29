@@ -340,6 +340,7 @@ test("fixed identities independently move disposable summons without reservation
     const resizedSquare = await command(dan, "resize-spell-effect", { tokenId: genericSquare.body.tokenId, size: "huge" });
     assert.equal(resizedSquare.response.status, 200);
     assert.equal(resizedSquare.body.state.tokens.find((token) => token.id === genericSquare.body.tokenId).size, "huge");
+    assert.equal((await viewerState(barry)).body.tokens.find((token) => token.id === genericSquare.body.tokenId).size, "huge");
     const forbiddenResize = await command(dan, "resize-spell-effect", { tokenId: flamingSphere.body.tokenId, size: "large" });
     assert.equal(forbiddenResize.response.status, 403);
     const moveMoonbeam = await request("move", {
@@ -1142,6 +1143,16 @@ test("Spell Cone geometry and DM-only visibility survive live sync and history",
     assert.equal(remoteCone.controlledByViewer, false);
     assert.equal(remoteCone.spellConeDirectionHint, undefined);
     assert.deepEqual((await viewerState(player)).body.spellConeHints, []);
+    const widened = await command(dm, "update-token", { tokenId, spellConeAngle: 125 });
+    assert.equal(widened.response.status, 200);
+    assert.deepEqual(findCone((await viewerState(player)).body, tokenId).spellCone, { ...spellCone, angleDegrees: 125 });
+    assert.deepEqual([findCone(widened.body.state, tokenId).x, findCone(widened.body.state, tokenId).y], [5, 5]);
+    assert.equal((await command(player, "update-token", { tokenId, spellConeAngle: 70 })).response.status, 403);
+    assert.equal((await command(dm, "undo")).response.status, 200);
+    assert.deepEqual(findCone((await viewerState(player)).body, tokenId).spellCone, spellCone);
+    assert.equal((await command(dm, "redo")).response.status, 200);
+    assert.deepEqual(findCone((await viewerState(player)).body, tokenId).spellCone, { ...spellCone, angleDegrees: 125 });
+    assert.equal((await command(dm, "undo")).response.status, 200);
     assert.equal((await command(player, "update-token", { tokenId, spellCone })).response.status, 403);
     assert.equal((await command(player, "update-token", { tokenId, spellConeDirection: 90 })).response.status, 403);
     await command(dm, "set-strict-movement", { enabled: false });

@@ -1119,6 +1119,7 @@ input:focus {
 .spell-detail-meta strong { color: #d9d0e2; font-size: 0.7rem; }
 .spell-size-control { margin-top: 0.65rem; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0.6rem; color: #938b99; font-size: 0.65rem; font-weight: 650; }
 .spell-size-control select { min-width: 0; padding: 0.45rem 0.5rem; border-radius: 0.4rem; color: #ded4e7; font-size: 0.68rem; }
+.spell-resize-hint { display: block; margin-top: 0.3rem; color: #b7aabf; font-size: 0.63rem; }
 .spell-cone-form { display: grid; gap: 0.5rem; margin-top: 0.65rem; }
 .spell-cone-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.45rem; }
 .spell-cone-fields label { display: grid; gap: 0.25rem; margin: 0; color: #ded4e7; font-size: 0.68rem; }

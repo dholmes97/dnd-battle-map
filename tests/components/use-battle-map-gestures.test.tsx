@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { useBattleMapGestures } from "@/app/use-battle-map-gestures";
 import { viewportGeometry } from "@/shared/battle-map-geometry";
 import type { EncounterState, MapPoint, ParticipantSession, SharedToken } from "@/shared/contracts";
-import { DEFAULT_SPELL_CONE, SPELL_CONE_ART, SPELL_EFFECT_KIND } from "@/shared/spell-effects";
+import { DEFAULT_SPELL_CONE, SPELL_CONE_ART, SPELL_EFFECT_KIND, spellAreaResizeOffset, spellConeGeometry, spellConeSpreadHandles, spellEffectById } from "@/shared/spell-effects";
 
 const participant: ParticipantSession = {
   id: "participant-1",
@@ -71,6 +71,8 @@ function renderGestures(overrides: Partial<Parameters<typeof useBattleMapGesture
     onMoveToken: vi.fn(),
     onRotateSpellCone: vi.fn(),
     onResizeSpellCone: vi.fn(),
+    onSetSpellConeAngle: vi.fn(),
+    onResizeSpellEffect: vi.fn(),
     onAddAnnotation: vi.fn(),
     onRemoveAnnotation: vi.fn(),
     onUpdateSharedFog,
@@ -131,7 +133,7 @@ describe("useBattleMapGestures", () => {
     const pointer = (x: number, y: number) => pointerDownAtToken(result.current.viewport, coneState, { x, y }).event;
     act(() => result.current.onCanvasPointerDown(pointer(11, 5)));
     act(() => result.current.onCanvasPointerMove(pointer(15, 5)));
-    expect(result.current.preview).toMatchObject({ x: 5, y: 5, spellConeRange: 50, spellConeDirection: 90 });
+    expect(result.current.preview).toEqual({ tokenId: cone.id, x: 5, y: 5, altitude: 0, spellConeRange: 50 });
     expect(onResizeSpellCone).not.toHaveBeenCalled();
     act(() => result.current.onCanvasPointerUp(pointer(15, 5)));
     expect(onResizeSpellCone).toHaveBeenCalledExactlyOnceWith(cone, 50);
@@ -162,7 +164,7 @@ describe("useBattleMapGestures", () => {
     const corner = 6 / Math.sqrt(2);
     const { event: start } = pointerDownAtToken(result.current.viewport, coneState, { x: cone.x + corner, y: cone.y + side * corner });
     const { event: end } = pointerDownAtToken(result.current.viewport, coneState, { x: cone.x - side * corner, y: cone.y + corner });
-    expect(result.current.coneHandlesTokenId).toBe(cone.id);
+    expect(result.current.spellHandlesTokenId).toBe(cone.id);
     act(() => result.current.onCanvasPointerDown(start));
     act(() => result.current.onCanvasPointerMove(end));
     expect(result.current.preview).toMatchObject({ tokenId: cone.id, x: cone.x, y: cone.y, spellConeDirection: 180 });
@@ -171,6 +173,57 @@ describe("useBattleMapGestures", () => {
     expect(onRotateSpellCone).toHaveBeenCalledExactlyOnceWith(cone, 180);
     expect(onMoveToken).not.toHaveBeenCalled();
     expect(result.current.preview).toBeNull();
+  });
+
+  it("previews spread from a diamond and submits just the angle on release", () => {
+    const cone = { ...token, kind: SPELL_EFFECT_KIND, artAsset: SPELL_CONE_ART, spellCone: DEFAULT_SPELL_CONE };
+    const coneState = { ...state, tokens: [cone] };
+    const onSetSpellConeAngle = vi.fn();
+    const onRotateSpellCone = vi.fn();
+    const onResizeSpellCone = vi.fn();
+    const { result } = renderGestures({ state: coneState, selectedTokenId: cone.id, canMoveToken: () => true,
+      onSetSpellConeAngle, onRotateSpellCone, onResizeSpellCone });
+    const pointer = (offset: MapPoint) => pointerDownAtToken(result.current.viewport, coneState, { x: cone.x + offset.x, y: cone.y + offset.y }).event;
+    const diamond = (angleDegrees: number) => spellConeSpreadHandles(spellConeGeometry({ ...DEFAULT_SPELL_CONE, angleDegrees }, 5))[1];
+    act(() => result.current.onCanvasPointerDown(pointer(diamond(90))));
+    act(() => result.current.onCanvasPointerMove(pointer(diamond(140))));
+    expect(result.current.preview).toEqual({ tokenId: cone.id, x: cone.x, y: cone.y, altitude: 0, spellConeAngle: 140 });
+    expect(onSetSpellConeAngle).not.toHaveBeenCalled();
+    act(() => result.current.onCanvasPointerUp(pointer(diamond(140))));
+    expect(onSetSpellConeAngle).toHaveBeenCalledExactlyOnceWith(cone, 140);
+    expect(onRotateSpellCone).not.toHaveBeenCalled();
+    expect(onResizeSpellCone).not.toHaveBeenCalled();
+  });
+
+  it.each(["circle", "square"] as const)("previews a snapped %s resize and respects cancel and ownership", (shape) => {
+    const definition = spellEffectById(`generic-${shape}`)!;
+    const spell = { ...token, kind: SPELL_EFFECT_KIND, artAsset: definition.artAsset, size: definition.size };
+    const spellState = { ...state, tokens: [spell] };
+    const onResizeSpellEffect = vi.fn();
+    const onMoveToken = vi.fn();
+    const inputs = { state: spellState, selectedTokenId: spell.id, canMoveToken: () => true, onResizeSpellEffect, onMoveToken };
+    const { result } = renderGestures(inputs);
+    const pointer = (size: "large" | "gargantuan") => {
+      const offset = spellAreaResizeOffset(shape, size);
+      return pointerDownAtToken(result.current.viewport, spellState, { x: spell.x + offset.x, y: spell.y + offset.y }).event;
+    };
+    act(() => result.current.onCanvasPointerDown(pointer("large")));
+    act(() => result.current.onCanvasPointerMove(pointer("gargantuan")));
+    expect(result.current.preview).toMatchObject({ x: spell.x, y: spell.y, spellAreaSize: "gargantuan" });
+    expect(onResizeSpellEffect).not.toHaveBeenCalled();
+    act(() => result.current.onCanvasPointerCancel(pointer("gargantuan")));
+    act(() => result.current.onCanvasPointerUp(pointer("gargantuan")));
+    expect(result.current.preview).toBeNull();
+    expect(onResizeSpellEffect).not.toHaveBeenCalled();
+    act(() => result.current.onCanvasPointerDown(pointer("large")));
+    act(() => result.current.onCanvasPointerUp(pointer("large")));
+    expect(onResizeSpellEffect).not.toHaveBeenCalled();
+    act(() => result.current.onCanvasPointerDown(pointer("large")));
+    act(() => result.current.onCanvasPointerUp(pointer("gargantuan")));
+    expect(onResizeSpellEffect).toHaveBeenCalledExactlyOnceWith(spell, definition, "gargantuan");
+    expect(onMoveToken).not.toHaveBeenCalled();
+    const other = renderGestures({ ...inputs, state: { ...state, tokens: [{ ...spell, controlledByViewer: false }] }, canMoveToken: () => false });
+    expect(other.result.current.spellHandlesTokenId).toBeNull();
   });
 
   it("moves a selected cone by its interior and discards a cancelled corner drag", () => {

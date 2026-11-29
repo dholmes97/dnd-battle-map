@@ -73,7 +73,7 @@ function SpellConeControls({ token, isDm, configure }: {
         <label>Angle (°)<input type="number" name="angleDegrees" min={1} max={MAX_SPELL_CONE_ANGLE_DEGREES} defaultValue={angleDegrees} required /></label>
         <label>Direction (°)<input type="number" name="directionDegrees" min={0} max={359} defaultValue={directionDegrees} required /></label>
       </div>
-      <small>Drag the front square to resize, an edge to rotate, or inside to move.</small>
+      <small>Drag a diamond to change spread, the front square to change range, an edge to rotate, or inside to move.</small>
       <small>0° north · 90° east · 180° south · 270° west</small>
       <button type="submit">Apply cone settings</button>
     </form> : null}
@@ -178,6 +178,8 @@ export function EncounterSidebar({ participant, state, hidden, inCombat, rosterR
             {SPELL_AREA_SIZES.map((size) => <option value={size} key={size}>{spell.shape === "square" ? `${spellAreaDiameter(size)}-ft square` : `${spellAreaDiameter(size)}-ft diameter`}</option>)}
           </select>
         </label> : null}
+      {token.controlledByViewer && (spell.shape === "circle" || spell.shape === "square")
+        ? <small className="spell-resize-hint">Drag the square handle on the map to resize.</small> : null}
       {token.controlledByViewer ? <button className="dismiss-spell-button" onClick={() => onDeleteToken(token)}>Dismiss {spell.name}</button> : null}
     </section>;
   };

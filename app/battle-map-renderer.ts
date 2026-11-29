@@ -4,14 +4,21 @@ import { tokenRadiusCells } from "@/shared/creature-library";
 import type { EncounterState, MapPoint, ParticipantSession, SharedAnnotation, SharedToken } from "@/shared/contracts";
 import { calculateDirectDistance, tokenArtScale, viewportGeometry } from "@/shared/battle-map-geometry";
 import { displayHealth } from "@/shared/health";
-import { DEFAULT_SPELL_CONE, SPELL_CONE_ART, SPELL_CONE_HANDLE_RADIUS_PX, SPELL_EFFECT_KIND, spellConeCornerOffsets, spellConeGeometry, spellConeHintOffset, spellEffectByArt, type SpellEffectDefinition } from "@/shared/spell-effects";
+import { DEFAULT_SPELL_CONE, SPELL_CONE_ART, SPELL_CONE_HANDLE_RADIUS_PX, SPELL_EFFECT_KIND, spellAreaHalfExtent, spellAreaResizeOffset, spellConeCornerOffsets, spellConeGeometry, spellConeHintOffset, spellConeSpreadHandles, spellEffectByArt, type SpellAreaSize, type SpellEffectDefinition } from "@/shared/spell-effects";
 import { annotationGeometryIsBounded } from "@/shared/annotation-geometry";
 import { PING_DURATION_MS, SPOTLIGHT_DURATION_MS } from "@/shared/battle-map-animation";
 import { layoutTokenLabels, type LabelRectangle, type TokenLabelRequest } from "@/shared/token-label-layout";
 
 export { PING_DURATION_MS, SPOTLIGHT_DURATION_MS } from "@/shared/battle-map-animation";
 
-export type TokenPreview = MapPoint & { tokenId: string; altitude: number; spellConeDirection?: number; spellConeRange?: number };
+export type TokenPreview = MapPoint & {
+  tokenId: string;
+  altitude: number;
+  spellConeDirection?: number;
+  spellConeRange?: number;
+  spellConeAngle?: number;
+  spellAreaSize?: SpellAreaSize;
+};
 export type PlacementPreview = MapPoint & { creature: CreatureTemplate };
 export type SpellPlacementPreview = MapPoint & { spell: SpellEffectDefinition };
 export type BattleMapViewport = { zoom: number; centerX: number; centerY: number; mapKey: string; fit: boolean };
@@ -148,6 +155,15 @@ function drawHasteEffect(
   context.restore();
 }
 
+function previewSpellConeGeometry(token: SharedToken, feetPerCell: number, preview?: TokenPreview | null) {
+  const cone = token.spellCone ?? DEFAULT_SPELL_CONE;
+  return spellConeGeometry({
+    ...cone,
+    rangeFeet: preview?.spellConeRange ?? cone.rangeFeet,
+    angleDegrees: preview?.spellConeAngle ?? cone.angleDegrees,
+  }, feetPerCell, preview?.spellConeDirection);
+}
+
 function drawSpellEffect(
   context: CanvasRenderingContext2D,
   token: SharedToken,
@@ -159,14 +175,12 @@ function drawSpellEffect(
   animationNow: number,
   selected: boolean,
   owned: boolean,
-  coneDirection?: number,
-  coneRange?: number,
+  preview?: TokenPreview | null,
 ) {
   const spell = spellEffectByArt(token.artAsset);
   if (!spell) return;
   if (spell.shape === "cone") {
-    const cone = token.spellCone ?? DEFAULT_SPELL_CONE;
-    const geometry = spellConeGeometry({ ...cone, rangeFeet: coneRange ?? cone.rangeFeet }, feetPerCell, coneDirection);
+    const geometry = previewSpellConeGeometry(token, feetPerCell, preview);
     const radius = geometry.radius * cellSize;
     context.save();
     const fill = context.createRadialGradient(x, y, 0, x, y, radius);
@@ -193,7 +207,7 @@ function drawSpellEffect(
     context.restore();
     return;
   }
-  const radius = cellSize * tokenRadiusCells(token.size);
+  const radius = cellSize * tokenRadiusCells(preview?.spellAreaSize ?? token.size);
   const time = animationNow / 1_000;
   const isMoonbeam = spell.id === "moonbeam";
   const isMagicCircle = spell.id === "magic-circle";
@@ -202,7 +216,7 @@ function drawSpellEffect(
   const pulseDepth = isMoonbeam ? 0.055 : isMagicCircle ? 0.025 : 0.095;
   const pulse = 1 + Math.sin(time * pulseSpeed + spellParticleSeed(token.id, 1) * 5) * pulseDepth;
   if (isGenericShape) {
-    const halfSize = radius * 1.16;
+    const halfSize = spellAreaHalfExtent(preview?.spellAreaSize ?? token.size) * cellSize;
     context.save();
     if (token.hidden) context.globalAlpha = 0.48;
     context.globalCompositeOperation = "screen";
@@ -506,7 +520,7 @@ export function drawMap(
   sharedFogPreview: MapPoint[] | null,
   selectedSharedFogVertex: number | null,
   keyboardCursor: MapPoint | null,
-  coneHandlesTokenId: string | null = null,
+  spellHandlesTokenId: string | null = null,
 ) {
   const rect = canvas.getBoundingClientRect();
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -664,14 +678,13 @@ export function drawMap(
   }
 
   state.tokens.filter((token) => token.kind === SPELL_EFFECT_KIND).forEach((token) => {
-    const position = preview?.tokenId === token.id ? preview : token;
+    const spellPreview = preview?.tokenId === token.id ? preview : null;
+    const position = spellPreview ?? token;
     const x = screenX(position.x);
     const y = screenY(position.y);
     drawSpellEffect(context, token, x, y, Math.min(cellWidth, cellHeight), state.grid.feetPerCell,
       token.artAsset ? tokenArt.get(token.artAsset) ?? null : null,
-      animationNow, token.id === selectedTokenId, token.controlledByViewer,
-      preview?.tokenId === token.id ? preview.spellConeDirection : undefined,
-      preview?.tokenId === token.id ? preview.spellConeRange : undefined);
+      animationNow, token.id === selectedTokenId, token.controlledByViewer, spellPreview);
   });
 
   if (preview && dragOrigin) {
@@ -963,29 +976,54 @@ export function drawMap(
       tokenArt.get(spellToken.artAsset ?? "") ?? null, animationNow, true, true);
     context.restore();
   }
-  const coneWithHandles = coneHandlesTokenId ? state.tokens.find((token) => token.id === coneHandlesTokenId) : null;
-  if (coneWithHandles) {
-    const conePreview = preview?.tokenId === coneWithHandles.id ? preview : null;
-    const origin = conePreview ?? coneWithHandles;
-    const cone = coneWithHandles.spellCone ?? DEFAULT_SPELL_CONE;
-    const geometry = spellConeGeometry({ ...cone, rangeFeet: conePreview?.spellConeRange ?? cone.rangeFeet }, state.grid.feetPerCell, conePreview?.spellConeDirection);
+  const spellWithHandles = spellHandlesTokenId ? state.tokens.find((token) => token.id === spellHandlesTokenId) : null;
+  const editShape = spellEffectByArt(spellWithHandles?.artAsset ?? null)?.shape;
+  if (spellWithHandles && editShape) {
+    const spellPreview = preview?.tokenId === spellWithHandles.id ? preview : null;
+    const origin = spellPreview ?? spellWithHandles;
+    const handleSize = SPELL_CONE_HANDLE_RADIUS_PX;
     context.save();
-    context.fillStyle = "#302319";
     context.strokeStyle = "#fff2bd";
     context.lineWidth = 2;
-    for (const corner of spellConeCornerOffsets(geometry)) {
+    if (editShape === "cone") {
+      const geometry = previewSpellConeGeometry(spellWithHandles, state.grid.feetPerCell, spellPreview);
+      context.fillStyle = "#302319";
+      for (const corner of spellConeCornerOffsets(geometry)) {
+        context.beginPath();
+        context.arc(screenX(origin.x + corner.x), screenY(origin.y + corner.y), handleSize, 0, Math.PI * 2);
+        context.fill();
+        context.stroke();
+      }
+      const frontX = screenX(origin.x + geometry.radius * Math.cos(geometry.direction));
+      const frontY = screenY(origin.y + geometry.radius * Math.sin(geometry.direction));
+      context.fillStyle = "#ffce9c";
       context.beginPath();
-      context.arc(screenX(origin.x + corner.x), screenY(origin.y + corner.y), SPELL_CONE_HANDLE_RADIUS_PX, 0, Math.PI * 2);
+      context.rect(frontX - handleSize, frontY - handleSize, handleSize * 2, handleSize * 2);
+      context.fill();
+      context.stroke();
+      context.fillStyle = "#ffb77e";
+      for (const handle of spellConeSpreadHandles(geometry)) {
+        const x = screenX(origin.x + handle.x);
+        const y = screenY(origin.y + handle.y);
+        context.beginPath();
+        context.moveTo(x, y - handleSize);
+        context.lineTo(x + handleSize, y);
+        context.lineTo(x, y + handleSize);
+        context.lineTo(x - handleSize, y);
+        context.closePath();
+        context.fill();
+        context.stroke();
+      }
+    } else {
+      const offset = spellAreaResizeOffset(editShape, spellPreview?.spellAreaSize ?? spellWithHandles.size);
+      const x = screenX(origin.x + offset.x);
+      const y = screenY(origin.y + offset.y);
+      context.fillStyle = "#ffce9c";
+      context.beginPath();
+      context.rect(x - handleSize, y - handleSize, handleSize * 2, handleSize * 2);
       context.fill();
       context.stroke();
     }
-    const frontX = screenX(origin.x + geometry.radius * Math.cos(geometry.direction));
-    const frontY = screenY(origin.y + geometry.radius * Math.sin(geometry.direction));
-    context.fillStyle = "#ffce9c";
-    context.beginPath();
-    context.rect(frontX - 6, frontY - 6, 12, 12);
-    context.fill();
-    context.stroke();
     context.restore();
   }
   if (keyboardCursor) {

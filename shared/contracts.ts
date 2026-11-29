@@ -262,6 +262,7 @@ export type CommandPayloadMap = {
     spellCone?: SpellCone;
     spellConeDirection?: number;
     spellConeRange?: number;
+    spellConeAngle?: number;
     spellConeDirectionHint?: boolean;
   };
   "apply-hp": { tokenId: string; delta: number };

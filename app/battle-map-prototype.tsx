@@ -759,6 +759,8 @@ export default function BattleMapPrototype() {
     onMoveToken: publishMove,
     onRotateSpellCone: tokenControls.rotateSpellCone,
     onResizeSpellCone: tokenControls.resizeSpellCone,
+    onSetSpellConeAngle: tokenControls.setSpellConeAngle,
+    onResizeSpellEffect: tokenControls.resizeSpellEffect,
     onAddAnnotation: addAnnotation,
     onRemoveAnnotation: (annotation) => void runOptimisticCommand(
       "remove-annotation",
@@ -771,7 +773,7 @@ export default function BattleMapPrototype() {
   });
   const {
     preview,
-    coneHandlesTokenId,
+    spellHandlesTokenId,
     dragOrigin,
     dragging,
     placementPreview,
@@ -810,7 +812,7 @@ export default function BattleMapPrototype() {
   } = gestures;
   useMapAssets({
     active: !workshopOpen,
-    state, participant, preview, coneHandlesTokenId, placementPreview, spellPlacementPreview, dragOrigin, viewport,
+    state, participant, preview, spellHandlesTokenId, placementPreview, spellPlacementPreview, dragOrigin, viewport,
     selectedTokenId: effectiveSelectedTokenId, selectedMapNoteId, gridOpacity,
     showColoredTokenCenters, showHealthRings, sharedFogPreview, selectedSharedFogVertex, keyboardCursor,
     pingStartedAtRef, canvasRef,

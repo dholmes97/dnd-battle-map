@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { spellAreaResizeOffset } from "../../shared/spell-effects";
 
 async function expectNoSeriousAccessibilityViolations(page: Page) {
   const results = await new AxeBuilder({ page })
@@ -590,6 +591,27 @@ test("Spell Cone can be placed, configured, and shared with a live player", asyn
       await edgeResponse;
       await expect(card.getByLabel("Direction (°)")).toHaveValue("210");
 
+      const spreadResponse = page.waitForResponse((response) =>
+        response.url().endsWith("/command") && response.request().postDataJSON()?.spellConeAngle !== undefined);
+      const spreadHandleAt = (degrees: number) => ({
+        x: movedOrigin.x + 3.1 * cell * Math.cos(degrees * Math.PI / 180),
+        y: movedOrigin.y + 3.1 * cell * Math.sin(degrees * Math.PI / 180),
+      });
+      const startSpread = spreadHandleAt(150);
+      const endSpread = spreadHandleAt(170);
+      await page.mouse.move(startSpread.x, startSpread.y);
+      await page.mouse.down();
+      await page.mouse.move(endSpread.x, endSpread.y, { steps: 6 });
+      await page.mouse.up();
+      const spread = await (await spreadResponse).json();
+      const spreadCone = spread.state.tokens.find((token: { id: string }) => token.id === placed.tokenId);
+      expect(spreadCone.x).toBe(movedCone.x);
+      expect(spreadCone.y).toBe(movedCone.y);
+      expect(spreadCone.spellCone).toMatchObject({ rangeFeet: 25, directionDegrees: 210 });
+      expect(spreadCone.spellCone.angleDegrees).toBeGreaterThanOrEqual(98);
+      expect(spreadCone.spellCone.angleDegrees).toBeLessThanOrEqual(102);
+      await expect(card.getByLabel("Angle (°)")).toHaveValue(String(spreadCone.spellCone.angleDegrees));
+
       // Further zooming out from whole-map Fit makes off-map controls reachable.
       await map.hover();
       await page.mouse.wheel(0, 100);
@@ -610,6 +632,60 @@ test("Spell Cone can be placed, configured, and shared with a live player", asyn
     await expect.poll(() => visibleTokenCount(page)).toBe(dmCount);
   } finally {
     await playerContext.close();
+  }
+});
+
+test("Spell Circle and Spell Square resize directly on the map", async ({ page }, testInfo) => {
+  await page.route("**/api/auth/dev-login", (route) => route.continue({
+    headers: { ...route.request().headers(), "cf-connecting-ip": "192.0.2.12" },
+  }));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await enterFirstEncounterAsDm(page);
+  const map = page.getByRole("application", { name: /battle grid with .* visible tokens/i });
+  for (const [shape, name] of [["circle", "Spell Circle"], ["square", "Spell Square"]] as const) {
+    await page.getByRole("button", { name: "Spell effects" }).click();
+    const tile = page.locator(".spell-palette").getByRole("button", { name: new RegExp(name) });
+    const bounds = (await map.boundingBox())!;
+    const palette = (await page.locator(".spell-palette").boundingBox())!;
+    const placement = page.waitForResponse((response) =>
+      response.url().endsWith("/command") && response.request().postDataJSON()?.spellId === `generic-${shape}`);
+    await tile.dragTo(map, { targetPosition: { x: palette.x - bounds.x + palette.width + 70, y: bounds.height * 0.62 } });
+    const placed = await (await placement).json();
+    const original = placed.state.tokens.find((token: { id: string }) => token.id === placed.tokenId);
+    const { grid } = placed.state;
+    const card = page.getByRole("region", { name: `${name} spell effect details` });
+    try {
+      await expect(tile).toHaveAttribute("aria-pressed", "false");
+      await page.getByRole("button", { name: "Close spell effects" }).click();
+      const footprint = card.getByRole("combobox", { name: "Spell footprint size" });
+      await expect(footprint).toHaveValue("large");
+      const cell = Math.max(bounds.width / grid.width, bounds.height / grid.height);
+      const handleAt = (size: "large" | "gargantuan") => {
+        const offset = spellAreaResizeOffset(shape, size);
+        return {
+          x: bounds.x + bounds.width / 2 + (original.x + offset.x - grid.width / 2) * cell,
+          y: bounds.y + bounds.height / 2 + (original.y + offset.y - grid.height / 2) * cell,
+        };
+      };
+      const resizedResponse = page.waitForResponse((response) => response.url().endsWith("/command") &&
+        response.request().postDataJSON()?.command === "resize-spell-effect");
+      const start = handleAt("large");
+      const end = handleAt("gargantuan");
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(end.x, end.y, { steps: 6 });
+      await page.mouse.up();
+      const resized = await (await resizedResponse).json();
+      expect(resized.state.tokens.find((token: { id: string }) => token.id === placed.tokenId)).toMatchObject({
+        x: original.x, y: original.y, size: "gargantuan", movementUsed: 0,
+      });
+      await expect(footprint).toHaveValue("gargantuan");
+      await page.screenshot({ path: testInfo.outputPath(`spell-${shape}.png`) });
+    } finally {
+      const dismiss = card.getByRole("button", { name: `Dismiss ${name}` });
+      if (await dismiss.isVisible()) await dismiss.click();
+      await expect(card).toBeHidden();
+    }
   }
 });
 
