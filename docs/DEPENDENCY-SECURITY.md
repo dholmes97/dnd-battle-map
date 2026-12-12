@@ -9,30 +9,29 @@ The release gate distinguishes the deployed dependency graph from local build an
 - A development-only low or moderate advisory may remain only when this document records its package path, reachability, compensating controls, owner, review date, and removal condition. Unrecorded exceptions are not allowed.
 - Framework, RSC, image-processing, Vite, Cloudflare, and Wrangler updates are tested as one compatible toolchain. Do not update only one member when its peer contract requires the others.
 
-## Current baseline
+## Audit on 2026-12-12
 
-On 2026-08-22 the toolchain was upgraded to Next 16.3.2, React and React Server DOM 19.2.8, Vinext 1.0.0-beta.8, Vite 8.2.2, Cloudflare Vite Plugin 1.53.1, Wrangler 4.125.0, and Sharp 0.35.3. Both the complete graph and the production-only graph report zero known vulnerabilities.
+The production audit reported zero findings before and after this update. The full audit dropped from 19 findings (one critical, four high and fourteen moderate) to zero. No exceptions remain. The production dependency entries and audit thresholds are unchanged.
 
-Drizzle Kit 0.31.10 still declares `@esbuild-kit/core-utils`, whose own dependency range selects an obsolete esbuild release. The root package uses a package-scoped override to esbuild 0.28.2. The schema no-op generation test and clean-database migration suite are mandatory compatibility proofs for that override. Remove it when Drizzle Kit no longer installs the legacy loader.
+The lockfile now resolves [cross-spawn](https://github.com/advisories/GHSA-w3gc-668g-rf8f) 7.1.2 and [Terser](https://github.com/advisories/GHSA-6jpm-p5cq-9q44) 5.51.4 within existing ranges. Updating typescript-eslint to 8.75.0 lets the lint tooling use minimatch 11.0.12.
 
-Miniflare 4 remains a direct development dependency because its stable constructor API powers the D1 unit-of-work and storage-lifecycle integration tests; the Cloudflare plugin's Miniflare 5 alpha uses a new incompatible constructor. A package-scoped override keeps Miniflare 4 on patched Undici 7.29.0. The full D1 suite is the compatibility proof, and this override should disappear when those fixtures migrate to Miniflare 5's worker-array API.
+## Scoped overrides
 
-Audit results are time-dependent. Re-run them immediately before publishing and triage new results against the current lockfile rather than relying on this historical baseline.
+Remove each override when its parent resolves a compatible patched version on its own. Recheck the resolved tree after a clean install and rerun the audits and tests.
 
-On 2026-09-07 the PNG-retirement release refreshed compatible transitive build
-packages: Browserslist 4.28.9, fast-uri 3.1.7, and fflate 0.7.5 (plus Browserslist's
-browser-data dependencies). Direct framework versions remain unchanged. Both
-required dependency audits again report zero vulnerabilities.
-
-## Reviewed development advisories
-
-Reviewed on 2026-11-09. Release owner is Dan Holmes. The production dependency audit found
-zero advisories. The following moderate advisories remain in the development
-toolchain. Recheck them at the next release and remove each entry once a
-compatible locked update clears the advisory and passes `npm run verify`.
-
-| Advisory | Dependency path and exposure | Release control |
+| Parent | Locked dependency | Reason and verification |
 | --- | --- | --- |
-| GHSA-3g3m-2fjr-6pw4 | `c8 → test-exclude → glob` handles coverage file discovery. | Coverage uses repository-owned paths and patterns in the local and CI test commands. The production Worker has no coverage file-discovery path. |
-| GHSA-g3hv-75wg-m249 | `c8 → test-exclude → glob/minimatch` and `eslint-config-next → typescript-eslint → @typescript-eslint/typescript-estree → minimatch` handle test and lint patterns. | Only reviewed repository and CI commands supply those patterns. Encounter input does not reach either tool. |
-| GHSA-wx4j-mvgx-mqwp | `vinext → @vercel/og → satori` supports generated social images. | The application has no dynamic social-image route or `ImageResponse` usage. The release build contains no Satori renderer. Reassess before adding image generation to the runtime. |
+| Cloudflare Vite plugin and Miniflare | [ws](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) 8.23.2 | Both pin an older release. The shared override covers Miniflare 4 in the D1 tests and 5 in the development server. Verify both the database and multiplayer suites. |
+| c8 → test-exclude | [glob](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g) 14.0.9 and [minimatch](https://github.com/advisories/GHSA-c859-jr93-m5j4) 11.0.12 | The declared major versions lack fixes for all reported advisories. Check coverage file discovery and the existing per-file thresholds. |
+| Vinext | @vercel/og 1.0.3 | Its Node and edge bundles include [Satori](https://github.com/advisories/GHSA-wx4j-mvgx-mqwp) 0.33.5. Updating only the standalone Satori dependency would leave the earlier code in those bundles. |
+| Satori | [fflate](https://github.com/advisories/GHSA-px8p-9vwx-vf98) 0.7.5 | Satori pins 0.7.3. The override fixes the installed dependency. The prebuilt @vercel/og bundles include older inflate code but omit the affected `unzipSync` routine. |
+| Drizzle Kit → @esbuild-kit/core-utils | esbuild 0.28.2 | The legacy loader requests an obsolete version. Keep the schema drift and clean-database migration tests. |
+| Miniflare | Undici 7.30.1 and the project's Sharp version | These keep the direct Miniflare 4 fixtures and the separate Miniflare 5 toolchain on compatible dependencies. Retest D1, storage and image handling after changes. |
+
+### Social-image compatibility
+
+The VTT has no dynamic social-image route. The client and Worker builds contain no Satori or HarfBuzz renderer. A separate Node 26 ESM smoke test of `vinext/shims/og` failed when the bundled HarfBuzz loader tried to require `fs`. Recheck the upstream package and exercise `ImageResponse` in the target runtime before adding a social-image route.
+
+### Verification
+
+A fresh `npm ci` reproduced the lockfile byte for byte. `npm ls --all`, `npm run audit:dependencies`, the stricter `npm audit --audit-level=low`, and `npm run verify` passed. The run covered 320 Node tests, 215 component tests and 42 Chromium and WebKit tests. All 10 live API scenarios and eight Beyond20 refresh checks also passed. Audit results change over time, so repeat the checks before publishing.
