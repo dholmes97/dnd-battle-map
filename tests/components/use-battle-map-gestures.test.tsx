@@ -1,28 +1,12 @@
+import { createToken, participant } from "../fixtures/encounter";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { useBattleMapGestures } from "@/app/use-battle-map-gestures";
 import { viewportGeometry } from "@/shared/battle-map-geometry";
-import type { EncounterState, MapPoint, ParticipantSession, SharedToken } from "@/shared/contracts";
+import type { EncounterState, MapPoint, SharedToken } from "@/shared/contracts";
 import { DEFAULT_SPELL_CONE, SPELL_CONE_ART, SPELL_EFFECT_KIND, spellAreaResizeOffset, spellConeGeometry, spellConeSpreadHandles, spellEffectById } from "@/shared/spell-effects";
 
-const participant: ParticipantSession = {
-  id: "participant-1",
-  name: "Dan",
-  role: "player",
-  sessionSecret: "session-secret",
-};
-
-const token = {
-  id: "token-1",
-  name: "Dar'eleth",
-  kind: "character",
-  size: "medium",
-  x: 5,
-  y: 5,
-  altitude: 0,
-  movementOrigin: null,
-  controlledByViewer: true,
-} as SharedToken;
+const token = createToken({ x: 5, y: 5 });
 
 const state = {
   encounter: {

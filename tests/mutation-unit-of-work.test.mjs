@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
-import { Miniflare } from "miniflare";
+import { withDatabase } from "./fixtures/d1.mjs";
 
 import { createD1MutationUnitOfWork } from "../worker/adapters/d1-mutation-unit-of-work.ts";
 import { MutationConflictError } from "../worker/ports/mutation-unit-of-work.ts";
@@ -74,32 +73,31 @@ test("the optimistic version guard rejects stale writers without partial state",
   });
 });
 
-async function withDatabase(run) {
-  const miniflare = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2026-05-22",
-    d1Databases: ["DB"],
-  });
-  try {
-    const db = await miniflare.getD1Database("DB");
-    await migrate(db);
-    await run(db);
-  } finally {
-    await miniflare.dispose();
-  }
-}
-
-async function migrate(db) {
-  const directory = new URL("../drizzle/", import.meta.url);
-  const migrations = (await readdir(directory)).filter((name) => /^\d{4}_.+\.sql$/.test(name)).sort();
-  for (const migration of migrations) {
-    const sql = await readFile(new URL(migration, directory), "utf8");
-    for (const statement of sql.split("--> statement-breakpoint").map((value) => value.trim()).filter(Boolean)) {
-      await db.prepare(statement).run();
+test("only a single intervening move of another token can share the starting version", async () => {
+  await withDatabase(async (db) => {
+    const { id, version } = await db.prepare("SELECT id, version FROM encounters WHERE code = 'EMBER-KEEP'").first();
+    const { results: [a, b, c] } = await db.prepare("SELECT id, x FROM tokens WHERE encounter_id = ? LIMIT 3").bind(id).all();
+    async function move(token, x, expectedVersion) {
+      const unit = createD1MutationUnitOfWork(db);
+      await unit.database.prepare("UPDATE tokens SET x = ? WHERE id = ?").bind(x, token.id).run();
+      await unit.commit({
+        encounterId: id, expectedVersion, participantId: "atomic-test", actionType: "token_moved",
+        actionPayload: { tokenId: token.id }, now: 1_900_000_000_000,
+      });
     }
-  }
-}
+    await move(a, 1, version);
+    await assert.rejects(move(a, 2, version), MutationConflictError);
+    await move(b, 3, version);
+    await assert.rejects(move(c, 4, version), MutationConflictError);
+    await assert.rejects(move(b, 5, version + 1), MutationConflictError);
+    await createD1MutationUnitOfWork(db).commit({ encounterId: id, expectedVersion: version + 2, now: 1_900_000_000_001 });
+    await assert.rejects(move(c, 6, version + 2), MutationConflictError);
+    for (const [token, x] of [[a, 1], [b, 3], [c, c.x]]) {
+      assert.equal(await scalar(db, "SELECT x AS value FROM tokens WHERE id = ?", token.id), x);
+    }
+    assert.equal(await scalar(db, "SELECT version AS value FROM encounters WHERE id = ?", id), version + 3);
+  });
+});
 
 async function scalar(db, sql, binding) {
   const statement = binding === undefined ? db.prepare(sql) : db.prepare(sql).bind(binding);

@@ -10,47 +10,16 @@ import { MAX_JOURNAL_BYTES, MAX_LOG_ENTRIES } from "../../shared/resource-limits
 import { sheet } from "../../shared/hero.ts";
 import { commandError, type CommandContext, type CommandOutcome } from "./types.ts";
 
-export async function readTable(db: D1Database, campaign: string) {
-  const rows = await db
-    .prepare(
-      `SELECT i.display_name AS name,m.role,c.rules_release,c.score_method
-    FROM campaign_memberships m JOIN identities i ON i.id=m.identity_id JOIN campaigns c ON c.id=m.campaign_id
-    WHERE m.campaign_id=? ORDER BY i.display_name`,
-    )
-    .bind(campaign)
-    .all<{ name: string; role: string; rules_release: string | null; score_method: string | null }>();
-  const owner = rows.results.find((r) => r.role === "dm");
-  return {
-    dm: owner?.name ?? "",
-    players: rows.results.filter((r) => r.role === "player").map((r) => r.name),
-    release: owner?.rules_release === "5.2.1" ? ("5.2.1" as const) : ("5.1" as const),
-    starter: !!owner?.score_method,
-  };
+export function parseJournal(serialized: string | null): Journal {
+  return serialized ? JSON.parse(serialized) : emptyJournal();
 }
-export async function readJournal(db: D1Database, encounterId: string): Promise<Journal> {
+
+async function readJournal(db: D1Database, encounterId: string): Promise<Journal> {
   const row = await db
     .prepare("SELECT journal_json FROM encounters WHERE id=?")
     .bind(encounterId)
     .first<{ journal_json: string | null }>();
-  return row?.journal_json ? JSON.parse(row.journal_json) : emptyJournal();
-}
-
-export async function readTableJournal(
-  db: D1Database,
-  encounterId: string,
-  campaignId: string,
-): Promise<Journal> {
-  const journal = await readJournal(db, encounterId);
-  const entries = await db
-    .prepare(
-      "SELECT id,text,is_private FROM campaign_rulings WHERE campaign_id=? ORDER BY created_at DESC,rowid DESC LIMIT ?",
-    )
-    .bind(campaignId, MAX_LOG_ENTRIES)
-    .all<{ id: string; text: string; is_private: number }>();
-  return {
-    ...journal,
-    rulings: entries.results.map((r) => ({ id: r.id, text: r.text, private: !!r.is_private })),
-  };
+  return parseJournal(row?.journal_json ?? null);
 }
 
 export async function journalCommand(

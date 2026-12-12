@@ -73,7 +73,3 @@ export type CampaignAccessResponse = {
   invitedIdentities: HumanIdentity[];
   items: CampaignAccessSummary[];
 };
-
-export function trustedIdentity(identityId: string): HumanIdentity | null {
-  return TRUSTED_IDENTITIES.find((identity) => identity.id === identityId) ?? null;
-}

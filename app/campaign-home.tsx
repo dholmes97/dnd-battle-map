@@ -5,6 +5,7 @@ import { CampaignDeletion } from "./campaign-trash";
 import { HeroHall } from "./hero-hall";
 import { Fragment, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import Image from "next/image";
+import type { CampaignPlayerInput } from "./campaign-list";
 import type { JoinIdentity } from "@/app/join-screen";
 import type { EncounterSummary } from "@/app/encounter-summary";
 import { ModalDialog } from "@/app/modal-dialog";
@@ -218,7 +219,7 @@ export function CampaignHome({ onAccess, identity, campaign, invitedIdentities, 
   onDeleteCampaign?: () => Promise<boolean>;
   onRenameCampaign: (name: string) => Promise<boolean>;
   onSetEmailDelegation?: (membershipId: string, allowed: boolean) => Promise<boolean>;
-  onAddPlayer: (input: { identityId: string; character: { name: string; className: string; maxHp: number; armorClass: number; speed: number } | null }) => Promise<boolean>;
+  onAddPlayer: (input: CampaignPlayerInput) => Promise<boolean>;
   onSaveCombatAction: (input: { characterId: string; actionId?: string; values: CombatActionValues }) => Promise<boolean>;
   onDeleteCombatAction: (actionId: string) => Promise<boolean>;
   onBackToCampaigns: () => void;

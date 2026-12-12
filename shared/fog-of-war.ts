@@ -1,3 +1,4 @@
+import { distanceToSegment } from "./battle-map-geometry.ts";
 import type { FogCircle, FogConfig, FogDoor, FogSegment, MapPackage } from "./map-package";
 import type { FogVisibility, MapPoint, Role } from "./contracts";
 
@@ -53,17 +54,6 @@ export function pointInPolygon(point: MapPoint, polygon: MapPoint[]): boolean {
   return inside;
 }
 
-export function distanceToSegment(point: MapPoint, start: MapPoint, end: MapPoint): number {
-  const dx = end.x - start.x; const dy = end.y - start.y; const lengthSquared = dx * dx + dy * dy;
-  if (!lengthSquared) return Math.hypot(point.x - start.x, point.y - start.y);
-  const t = Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSquared));
-  return Math.hypot(point.x - (start.x + t * dx), point.y - (start.y + t * dy));
-}
-
-export function fogBlockerAtPoint(fog: FogConfig, point: MapPoint, tolerance = 0.3): FogBlocker | null {
-  const target = fogBlockerHandleAtPoint(fog, point, tolerance);
-  return target ? { kind: target.kind, id: target.id } : null;
-}
 
 function blockerTargets(fog: FogConfig, preferred: FogBlocker | null): FogBlocker[] {
   const targets: FogBlocker[] = [];

@@ -223,16 +223,12 @@ export function parseMapPackage(value: unknown): MapPackage | null {
   const assetUrl = mapAssetPath(visualValue.assetUrl); const pixelWidth = finite(visualValue.pixelWidth, 512, 8192); const pixelHeight = finite(visualValue.pixelHeight, 512, 8192);
   const sourceKind = sourceValue.kind;
   if (!assetUrl || pixelWidth === null || pixelHeight === null || (sourceKind !== "generated-scene" && sourceKind !== "imported")) return null;
-  const walls = parsedList(item.walls, (entry) => parseWall(entry, width, height));
-  const portals = parsedList(item.portals, (entry) => parsePortal(entry, width, height));
-  const labels = parsedList(item.labels, (entry) => parseLabel(entry, width, height));
-  const notes = parsedList(item.notes, (entry) => parseNote(entry, width, height));
-  const fog = parseFog(item.fog, width, height);
-  if (!walls || !portals || !labels || !notes || !fog) return null;
+  const geometry = parseMapGeometry(item, width, height);
+  if (!geometry) return null;
   return {
     format: "dnd-battle-map", version: 1, id, name, description, biome, mood, seed, width, height,
     visual: { kind: "generated-scene", assetUrl, pixelWidth, pixelHeight },
-    walls, portals, labels, notes, fog, source: { kind: sourceKind }, createdAt,
+    ...geometry, source: { kind: sourceKind }, createdAt,
   };
 }
 
@@ -253,18 +249,40 @@ export function mapSetupFromPackage(map: MapPackage): MapSetup {
 }
 
 export function parseMapSetup(value: unknown, width: number, height: number): MapSetup | null {
-  const legacyPackage = parseMapPackage(value);
-  if (legacyPackage) return mapSetupFromPackage(legacyPackage);
   const item = record(value);
+  if (item?.format === "dnd-battle-map") {
+    const legacyPackage = parseMapPackage(item);
+    return legacyPackage && mapSetupFromPackage(legacyPackage);
+  }
   if (!item || item.format !== "dnd-map-setup" || item.version !== 1) return null;
+  const geometry = parseMapGeometry(item, width, height);
+  return geometry && { format: "dnd-map-setup", version: 1, ...geometry };
+}
+
+function parseMapGeometry(item: Record<string, unknown>, width: number, height: number) {
   const walls = parsedList(item.walls, (entry) => parseWall(entry, width, height));
   const portals = parsedList(item.portals, (entry) => parsePortal(entry, width, height));
   const labels = parsedList(item.labels, (entry) => parseLabel(entry, width, height));
   const notes = parsedList(item.notes, (entry) => parseNote(entry, width, height));
   const fog = parseFog(item.fog, width, height);
-  return walls && portals && labels && notes && fog
-    ? { format: "dnd-map-setup", version: 1, walls, portals, labels, notes, fog }
-    : null;
+  if (!walls || !portals || !labels || !notes || !fog) return null;
+  return { walls, portals, labels, notes, fog };
+}
+
+export function readMapPackage(value: unknown) {
+  try {
+    return parseMapPackage(typeof value === "string" ? JSON.parse(value) : value);
+  } catch {
+    return null;
+  }
+}
+
+export function parseStoredMapSetup(serialized: string, width: number, height: number) {
+  try {
+    return parseMapSetup(JSON.parse(serialized), width, height);
+  } catch {
+    return null;
+  }
 }
 
 export function hydrateMapPackage(image: MapImage, setup: MapSetup): MapPackage {

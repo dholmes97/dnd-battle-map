@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
-import { Miniflare } from "miniflare";
+import { withDatabase } from "./fixtures/d1.mjs";
 import { createD1CombatRollRepository } from "../worker/adapters/d1-combat-roll-repository.ts";
 
 test("human identities receive campaign-scoped roles, characters, encounters, and sessions", async () => {
@@ -40,22 +39,51 @@ test("human identities receive campaign-scoped roles, characters, encounters, an
     const attacker = session.state.tokens.find((token) => token.name === "Dar'eleth");
     const target = session.state.tokens.find((token) => token.name === "Jelton");
     const extraDamage = [{ label: "Booming Blade", formula: { count: 2, sides: 8, modifier: 0 }, damageType: "thunder" }];
-    await combat.createRoll({ id: "mixed-projection", encounterId: encounter.id, operationId: "mixed-projection-op",
+    const rollInput = { id: "mixed-projection", encounterId: encounter.id, operationId: "mixed-projection-op",
       participantId: session.participantId, authenticatedActorIdentityId: "identity-dan", attackerTokenId: attacker.id,
       targetTokenId: target.id, actionProfileId: enchantedAction.id, actionSource: "manual-character",
       actionSnapshotJson: JSON.stringify({ ...enchantedAction, damage: { count: 1, sides: 4, modifier: 5 }, extraDamage, attackerName: attacker.name, targetName: target.name }),
       rollMode: "normal", attackDiceJson: "[15]", keptD20: 15, blessDie: null, attackTotal: 24, outcome: "hit",
       dmPrivate: false, damageDiceJson: "[]", damageTotal: 0, inTurn: true, now: Date.now(),
-    });
+    };
+    await combat.createRoll(rollInput);
     await combat.recordDamage({ encounterId: encounter.id, rollId: "mixed-projection", proposalId: "mixed-projection-proposal",
       targetTokenId: target.id, damageDiceJson: "[4,8,7]", damageTotal: 24, now: Date.now() });
-    const refreshed = await worker.fetch(request(`/api/encounters/${code}/join`, { method: "POST", headers: { cookie: danCookie }, body: JSON.stringify({ campaignId: "campaign-force-of-nature" }) }), { DB: db }, context());
-    const result = await refreshed.json();
-    const mixedRoll = result.state.combatRolls.find((roll) => roll.id === "mixed-projection");
+    const playerState = async () => {
+      const headers = { "x-participant-id": session.participantId, "x-session-secret": session.sessionSecret };
+      const response = await worker.fetch(request(`/api/encounters/${code}/state`, { headers }), { DB: db }, context());
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const mixedRoll = (await playerState()).combatRolls.find((roll) => roll.id === "mixed-projection");
     assert.ok(mixedRoll, "a d4 weapon with d8 extra damage survives the server projection");
     assert.deepEqual(mixedRoll.damageDice, [4,8,7]);
     assert.deepEqual(mixedRoll.action.extraDamage, extraDamage);
     assert.equal(mixedRoll.damageTotal, 24);
+
+    const cookie = await login(worker, db, "identity-kevin");
+    const dm = await (await worker.fetch(request(`/api/encounters/${code}/join`, {
+      method: "POST", headers: { cookie }, body: JSON.stringify({ campaignId: "campaign-force-of-nature" }),
+    }), { DB: db }, context())).json();
+    const rollId = "private-roll";
+    const proposalId = "private-proposal";
+    const encounterId = encounter.id;
+    await combat.createRoll({ ...rollInput, id: rollId, operationId: "dm-op", participantId: dm.participantId,
+      authenticatedActorIdentityId: "identity-kevin", dmPrivate: true });
+    assert.equal((await playerState()).combatRolls.some((r) => r.id === rollId), false);
+    await combat.releaseAttackOutcome({ encounterId, rollId, outcome: "hit", now: Date.now() });
+    await combat.recordDamage({ encounterId, rollId, proposalId, targetTokenId: target.id,
+      damageDiceJson: "[4,8,7]", damageTotal: 24, now: Date.now() });
+    const pending = await playerState();
+    assert.equal(pending.damageProposals.some((p) => p.id === proposalId), false);
+    assert.equal(pending.combatRolls.find((r) => r.id === rollId).damageTotal, null);
+    await combat.resolveProposal({ encounterId, proposalId, expectedStatus: "pending", status: "applied",
+      method: "adjust", finalDamage: 9, participantId: dm.participantId, note: "DM only", historyActionId: null, now: Date.now() });
+    const released = await playerState();
+    const proposal = released.damageProposals.find((p) => p.id === proposalId);
+    assert.deepEqual([proposal.rolledDamage, proposal.finalDamage, proposal.adjudicationNote, proposal.adjudicationMethod], [9, 9, null, null]);
+    const summary = released.combatRolls.find((r) => r.id === rollId);
+    assert.deepEqual([summary.attackDice, summary.damageDice, summary.damageTotal], [[], [], 9]);
   });
 });
 
@@ -161,10 +189,52 @@ test("authorized humans create campaigns, add invited players, and seed a first 
   });
 });
 
+test("empty encounter reads, unchanged polls, and authentication before version checks", async () => {
+  await withWorker(async (worker, db) => {
+    const { id, code } = await db.prepare("SELECT id, code FROM encounters LIMIT 1").first();
+    await db.prepare("DELETE FROM effects WHERE encounter_id = ?").bind(id).run();
+    await db.prepare("DELETE FROM tokens WHERE encounter_id = ?").bind(id).run();
+    const cookie = await login(worker, db, "identity-dan");
+    const joined = await worker.fetch(request(`/api/encounters/${code}/join`, {
+      method: "POST", headers: { cookie }, body: JSON.stringify({ campaignId: "campaign-force-of-nature" }),
+    }), { DB: db }, context());
+    const session = await joined.json();
+    const headers = {
+      "x-operation-id": "empty-scenario-check",
+      "x-participant-id": session.participantId,
+      "x-session-secret": session.sessionSecret,
+    };
+    const read = (route, DB = db, auth = headers) =>
+      worker.fetch(request(`/api/encounters/${code}/${route}`, { headers: auth }), { DB }, context());
+
+    const response = await read("state");
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("x-request-id"), /^[a-f0-9-]{36}$/);
+    assert.equal(response.headers.get("x-operation-id"), "empty-scenario-check");
+    assert.match(response.headers.get("server-timing"), /request;dur=.*projection;dur=/);
+    const state = await response.json();
+    assert.equal(state.encounter.code, code);
+    assert.deepEqual(state.tokens, []);
+
+    const queries = [];
+    const probe = { prepare(sql) { queries.push(sql); return db.prepare(sql); } };
+    const route = `events?since=${state.encounter.version}`;
+    assert.equal((await read(route, probe)).status, 204);
+    assert.doesNotMatch(queries.join(" "), /map_package_json|setup_json|dm_briefing|journal_json|FROM tokens/i);
+    assert.equal(queries.filter((sql) => /^\s*SELECT/i.test(sql)).length, 1);
+    assert.equal((await read(route, db, {})).status, 401);
+    assert.equal((await read(route, db, { ...headers, "x-session-secret": "wrong" })).status, 401);
+    await db.prepare("UPDATE encounters SET version = version + 1 WHERE id = ?").bind(id).run();
+    const changed = await read(route);
+    assert.equal(changed.status, 200);
+    assert.equal((await changed.json()).encounter.version, state.encounter.version + 1);
+  });
+});
+
 function request(path, init = {}) {
   return new Request(`http://localhost${path}`, {
-    headers: { "CF-Connecting-IP": "192.0.2.44", "content-type": "application/json", ...(init.headers ?? {}) },
     ...init,
+    headers: { "CF-Connecting-IP": "192.0.2.44", "content-type": "application/json", ...(init.headers ?? {}) },
   });
 }
 
@@ -182,29 +252,12 @@ async function login(worker, db, identityId) {
 }
 
 async function withWorker(run) {
-  const miniflare = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2026-05-22",
-    d1Databases: ["DB"],
-  });
-  try {
-    const db = await miniflare.getD1Database("DB");
-    const directory = new URL("../drizzle/", import.meta.url);
-    const migrations = (await readdir(directory)).filter((name) => /^\d{4}_.+\.sql$/.test(name)).sort();
-    for (const migration of migrations) {
-      const sql = await readFile(new URL(migration, directory), "utf8");
-      for (const statement of sql.split("--> statement-breakpoint").map((value) => value.trim()).filter(Boolean)) {
-        await db.prepare(statement).run();
-      }
-    }
+  await withDatabase(async (db) => {
     const workerUrl = new URL("../dist/server/index.js", import.meta.url);
     workerUrl.searchParams.set("campaign-access-test", `${process.pid}-${Date.now()}-${Math.random()}`);
     const { default: worker } = await import(workerUrl.href);
     await run(worker, db);
-  } finally {
-    await miniflare.dispose();
-  }
+  });
 }
 test("Alder Crossing runs privately for a different DM, freezes heroes and separates check audiences",async()=>{
   await withWorker(async(worker,db)=>{

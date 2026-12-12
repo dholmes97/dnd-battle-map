@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { commandParserCoverage, commandRequest, parseCommandRequest } from "../shared/command-parser.ts";
+import { commandRequest, parseCommandRequest } from "../shared/command-parser.ts";
 import { testMapPackage } from "./fixtures/map-fixture.ts";
 
 test("command parser narrows valid payloads and strips transport fields", () => {
@@ -16,10 +16,6 @@ test("command parser narrows valid payloads and strips transport fields", () => 
     ok: true,
     request: { command: "set-vision-door-open", payload: { doorId: "door-1", open: true } },
   });
-});
-
-test("runtime validation covers every declared command", () => {
-  assert.deepEqual(commandParserCoverage(), { complete: true, missing: [] });
 });
 
 test("browser adapters serialize the typed payload in the compatible flat envelope", () => {

@@ -1,3 +1,4 @@
+import { cleanId, cleanText } from "../../shared/input.ts";
 import { isCreatureSize, type CreatureSize } from "../../shared/creature-library.ts";
 import type { HistoryReplayInput } from "../ports/history-repository.ts";
 
@@ -217,12 +218,4 @@ function cleanSecondarySpeed(value: unknown) {
 function finiteNumber(value: unknown, fallback: number) {
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
-}
-
-function cleanText(value: unknown, max: number) {
-  return typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, max) : "";
-}
-
-function cleanId(value: unknown) {
-  return typeof value === "string" ? value.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64) : "";
 }

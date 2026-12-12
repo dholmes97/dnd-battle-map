@@ -1,5 +1,6 @@
 "use client";
 
+import type { CampaignPlayerInput } from "./campaign-list";
 import { useCallback, useState } from "react";
 import { battleMapApi as api } from "./battle-map-api";
 import type { EncounterSummary } from "./encounter-summary";
@@ -51,102 +52,70 @@ export function useCampaignAccess({ setSignedInIdentity, setAppView, setError, s
       : campaign));
   };
 
+  const mutate = async (
+    method: "POST" | "PATCH" | "DELETE",
+    path: string,
+    body: unknown,
+    notice: string,
+    failure: string | null,
+    onSuccess?: (result: CampaignAccessResponse) => void,
+  ) => {
+    if (campaignMutationPending) return false;
+    setCampaignMutationPending(true);
+    setError("");
+    try {
+      const result = await api<CampaignAccessResponse>(`/api/campaigns${path}`, { method, body: JSON.stringify(body) });
+      acceptCampaignAccess(result);
+      onSuccess?.(result);
+      setNotice(notice);
+      return true;
+    } catch (caught) {
+      // The deletion dialog keeps its own error visible until the DM dismisses it.
+      if (!failure) throw caught;
+      setError(caught instanceof Error ? caught.message : failure);
+      return false;
+    } finally {
+      setCampaignMutationPending(false);
+    }
+  };
+
   const changeCampaignTrash = async (campaign: CampaignAccessSummary | TrashedCampaign) => {
     if (campaignMutationPending) return false;
     const restoring = "deletedAt" in campaign;
-    setCampaignMutationPending(true);
-    setError(""); setNotice("");
-    try {
-      const result = await api<CampaignAccessResponse>(
-        `/api/campaigns/${encodeURIComponent(campaign.id)}${restoring ? "/restore" : ""}`,
-        {
-          method: restoring ? "POST" : "DELETE",
-          body: JSON.stringify(restoring
-            ? { deletedAt: campaign.deletedAt }
-            : { name: campaign.name, confirmSlug: campaign.slug }),
-        },
-      );
-      acceptCampaignAccess(result);
-      setSelectedCampaignId(null);
-      setAppView("campaigns");
-      setNotice(restoring ? `${campaign.name} restored.` : `${campaign.name} moved to Trash.`);
-      return true;
-    } catch (caught) {
-      if (!restoring) throw caught;
-      setError(caught instanceof Error ? caught.message : "This campaign could not be restored.");
-      return false;
-    } finally { setCampaignMutationPending(false); }
+    setNotice("");
+    return mutate(
+      restoring ? "POST" : "DELETE",
+      `/${encodeURIComponent(campaign.id)}${restoring ? "/restore" : ""}`,
+      restoring ? { deletedAt: campaign.deletedAt } : { name: campaign.name, confirmSlug: campaign.slug },
+      restoring ? `${campaign.name} restored.` : `${campaign.name} moved to Trash.`,
+      restoring ? "This campaign could not be restored." : null,
+      () => { setSelectedCampaignId(null); setAppView("campaigns"); },
+    );
   };
 
-  const createCampaign = async (input: { name: string; players: Array<{ identityId: string; character: { name: string; className: string; maxHp: number; armorClass: number; speed: number } | null }> }) => {
-    if (campaignMutationPending) return false;
-    setCampaignMutationPending(true); setError("");
-    try {
-      const result = await api<CampaignAccessResponse>("/api/campaigns", { method: "POST", body: JSON.stringify(input) });
-      acceptCampaignAccess(result);
-      if (result.createdId) { setSelectedCampaignId(result.createdId); setAppView("dashboard"); }
-      setNotice(`${input.name} created.`);
-      return true;
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The campaign could not be created.");
-      return false;
-    } finally { setCampaignMutationPending(false); }
+  const createCampaign = (input: { name: string; starter?: "array" | "roll"; players: CampaignPlayerInput[] }) =>
+    mutate("POST", "", input, `${input.name} created.`, "The campaign could not be created.", ({ createdId }) => {
+      if (createdId) { setSelectedCampaignId(createdId); setAppView("dashboard"); }
+    });
+
+  const path = selectedCampaign && `/${encodeURIComponent(selectedCampaign.id)}`;
+  const renameCampaign = async (name: string) => path
+    ? mutate("PATCH", path, { name }, `${name} saved.`, "The campaign name could not be saved.")
+    : false;
+
+  const addCampaignPlayer = async (input: CampaignPlayerInput) => {
+    if (!selectedCampaign) return false;
+    const added = invitedIdentities.find((candidate) => candidate.id === input.identityId)?.displayName ?? "Player";
+    return mutate("POST", `${path}/members`, input, `${added} added to ${selectedCampaign.name}.`, "The player could not be added.");
   };
 
-  const renameCampaign = async (name: string) => {
-    if (!selectedCampaign || campaignMutationPending) return false;
-    setCampaignMutationPending(true); setError("");
-    try {
-      const result = await api<CampaignAccessResponse>(`/api/campaigns/${encodeURIComponent(selectedCampaign.id)}`, { method: "PATCH", body: JSON.stringify({ name }) });
-      acceptCampaignAccess(result);
-      setNotice(`${name} saved.`);
-      return true;
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The campaign name could not be saved.");
-      return false;
-    } finally { setCampaignMutationPending(false); }
-  };
+  const saveCharacterCombatAction = async (input: { characterId: string; actionId?: string; values: import("@/shared/combat-rolling").CombatActionValues }) => path
+    ? mutate("POST", `${path}/actions`, input, `${input.values.name} saved.`, "The combat action could not be saved.")
+    : false;
 
-  const addCampaignPlayer = async (input: { identityId: string; character: { name: string; className: string; maxHp: number; armorClass: number; speed: number } | null }) => {
-    if (!selectedCampaign || campaignMutationPending) return false;
-    setCampaignMutationPending(true); setError("");
-    try {
-      const result = await api<CampaignAccessResponse>(`/api/campaigns/${encodeURIComponent(selectedCampaign.id)}/members`, { method: "POST", body: JSON.stringify(input) });
-      acceptCampaignAccess(result);
-      const added = invitedIdentities.find((candidate) => candidate.id === input.identityId)?.displayName ?? "Player";
-      setNotice(`${added} added to ${selectedCampaign.name}.`);
-      return true;
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The player could not be added.");
-      return false;
-    } finally { setCampaignMutationPending(false); }
-  };
-
-  const saveCharacterCombatAction = async (input: { characterId: string; actionId?: string; values: import("@/shared/combat-rolling").CombatActionValues }) => {
-    if (!selectedCampaign || campaignMutationPending) return false;
-    setCampaignMutationPending(true); setError("");
-    try {
-      const result = await api<CampaignAccessResponse>(`/api/campaigns/${encodeURIComponent(selectedCampaign.id)}/actions`, {
-        method: "POST", body: JSON.stringify(input),
-      });
-      acceptCampaignAccess(result); setNotice(`${input.values.name} saved.`); return true;
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The combat action could not be saved."); return false;
-    } finally { setCampaignMutationPending(false); }
-  };
-
-  const deleteCharacterCombatAction = async (actionId: string) => {
-    if (!selectedCampaign || campaignMutationPending) return false;
-    setCampaignMutationPending(true); setError("");
-    try {
-      const result = await api<CampaignAccessResponse>(`/api/campaigns/${encodeURIComponent(selectedCampaign.id)}/actions`, {
-        method: "DELETE", body: JSON.stringify({ actionId }),
-      });
-      acceptCampaignAccess(result); setNotice("Combat action removed."); return true;
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The combat action could not be removed."); return false;
-    } finally { setCampaignMutationPending(false); }
-  };
+  const deleteCharacterCombatAction = async (actionId: string) => path
+    ? mutate("DELETE", `${path}/actions`, { actionId }, "Combat action removed.", "The combat action could not be removed.")
+    : false;
 
   const clearCampaigns = () => {
     setSelectedCampaignId(null);

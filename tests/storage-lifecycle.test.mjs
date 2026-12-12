@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
-import { Miniflare } from "miniflare";
+import { withDatabase } from "./fixtures/d1.mjs";
 
 import {
   createStorageWriteIntent,
@@ -190,33 +189,6 @@ test("D1 serializes the hourly provisioning-job quota", async () => {
     assert.equal(await scalar(db, "SELECT COUNT(*) AS value FROM scenario_provisioning_jobs", undefined), 12);
   });
 });
-
-async function withDatabase(run) {
-  const miniflare = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2026-05-22",
-    d1Databases: ["DB"],
-  });
-  try {
-    const db = await miniflare.getD1Database("DB");
-    await migrate(db);
-    await run(db);
-  } finally {
-    await miniflare.dispose();
-  }
-}
-
-async function migrate(db) {
-  const directory = new URL("../drizzle/", import.meta.url);
-  const migrations = (await readdir(directory)).filter((name) => /^\d{4}_.+\.sql$/.test(name)).sort();
-  for (const migration of migrations) {
-    const sql = await readFile(new URL(migration, directory), "utf8");
-    for (const statement of sql.split("--> statement-breakpoint").map((value) => value.trim()).filter(Boolean)) {
-      await db.prepare(statement).run();
-    }
-  }
-}
 
 async function scalar(db, sql, binding) {
   const statement = binding === undefined ? db.prepare(sql) : db.prepare(sql).bind(binding);

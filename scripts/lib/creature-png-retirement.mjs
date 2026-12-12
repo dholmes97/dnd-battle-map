@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Bytes } from "./backup.mjs";
 import { mkdir, open, readFile, stat } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 
@@ -300,8 +300,4 @@ function safeObjectPath(root, key) {
 
 function safeByteLength(value) {
   return Number.isSafeInteger(value) && value > 0;
-}
-
-function sha256Bytes(bytes) {
-  return createHash("sha256").update(bytes).digest("hex");
 }

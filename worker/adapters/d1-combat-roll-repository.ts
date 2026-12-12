@@ -1,3 +1,4 @@
+import { ACTION_SELECT, TOKEN_COLUMNS } from "./d1-columns.ts";
 import { MAX_COMBAT_ACTIONS_PER_OWNER } from "../../shared/resource-limits.ts";
 import type {
   CombatActionProfileRow,
@@ -7,28 +8,19 @@ import type {
 } from "../ports/combat-roll-repository.ts";
 import type { TokenRow } from "../types.ts";
 
-const TOKEN_COLUMNS = `hero_json, id, name, x, y, art_asset, kind, size, speed, fly_speed, swim_speed,
-  climb_speed, burrow_speed, armor_class, hp, max_hp, temporary_hp, catalog_creature_id, is_hidden,
-  summoner_token_id, campaign_character_id, initiative, initiative_group_id, initiative_order, turn_complete,
-  movement_used, altitude, movement_origin_x, movement_origin_y, owner_participant_id, owner_name`;
-
-const ACTION_COLUMNS = `id, campaign_character_id, creature_catalog_id, name, resolution_mode, attack_bonus, attack_kind,
-  damage_dice_count, damage_die_size, damage_modifier, damage_type, reach_feet, range_feet,
-  manual_rider, manual_rider_text, alternate_damage_json, extra_damage_json, source_kind, source_ref, sort_order, is_enabled, created_at, updated_at`;
-
 export function createD1CombatRollRepository(db: D1Database): CombatRollRepository {
   return {
     async findToken(encounterId, tokenId) {
-      return await db.prepare(`SELECT ${TOKEN_COLUMNS} FROM tokens WHERE encounter_id = ? AND id = ?`)
+      return await db.prepare(`SELECT hero_json, ${TOKEN_COLUMNS} FROM tokens WHERE encounter_id = ? AND id = ?`)
         .bind(encounterId, tokenId).first<TokenRow>() ?? null;
     },
     async findAction(actionId) {
-      return await db.prepare(`SELECT ${ACTION_COLUMNS} FROM combat_action_profiles WHERE id = ?`)
+      return await db.prepare(`${ACTION_SELECT} WHERE id = ?`)
         .bind(actionId).first<CombatActionProfileRow>() ?? null;
     },
     async findActionForToken(actionId, token) {
       const row = await db.prepare(
-        `SELECT ${ACTION_COLUMNS} FROM combat_action_profiles
+        `${ACTION_SELECT}
          WHERE id = ? AND is_enabled = 1
            AND ((campaign_character_id IS NOT NULL AND campaign_character_id = ?)
              OR (creature_catalog_id IS NOT NULL AND creature_catalog_id = ?))`,

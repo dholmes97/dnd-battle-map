@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { battleMapAnimationIsActive } from "../shared/battle-map-animation.ts";
+import { placementName, placementToken } from "../shared/token-placement.ts";
+import { spellEffectById } from "../shared/spell-effects.ts";
 import { layoutTokenLabels } from "../shared/token-label-layout.ts";
 
 function token(overrides = {}) {
@@ -37,9 +39,11 @@ function overlaps(left, right) {
 
 test("only visually dynamic spells and attached VFX require continuous animation", () => {
   const inputs = { annotations: [], pingStartedAt: new Map(), spellPlacementArt: null, now: 1_000 };
-  assert.equal(battleMapAnimationIsActive({ ...inputs, tokens: [token({ artAsset: "shape:generic-circle" })] }), false);
+  assert.equal(battleMapAnimationIsActive({ ...inputs, tokens: [token({ kind: "spell-effect", artAsset: "shape:generic-circle" })] }), false);
   assert.equal(battleMapAnimationIsActive({ ...inputs, tokens: [token({ kind: "spell-effect", artAsset: "/assets/spells/moonbeam-vfx-source.png" })] }), true);
-  assert.equal(battleMapAnimationIsActive({ ...inputs, tokens: [token({ effects: [{ name: "Haste" }] })] }), true);
+  for (const name of ["Haste", "Bless"]) {
+    assert.equal(battleMapAnimationIsActive({ ...inputs, tokens: [token({ effects: [{ name }] })] }), true);
+  }
   assert.equal(battleMapAnimationIsActive({ ...inputs, tokens: [], spellPlacementArt: "shape:generic-square" }), false);
   assert.equal(battleMapAnimationIsActive({ ...inputs, tokens: [], spellPlacementArt: "/assets/spells/magic-circle-vfx.png" }), true);
 });
@@ -75,4 +79,23 @@ test("selected labels remain visible at map edges while excess labels are suppre
   assert.ok(selected.x >= 0 && selected.y >= 0);
   assert.ok(selected.x + selected.width <= 140 && selected.y + selected.height <= 90);
   assert.ok(placements.length < requests.length);
+});
+
+test("placements inherit their summoner and only a DM's cone starts private", () => {
+  const spell = spellEffectById("spell-cone");
+  const point = { x: 3, y: 4 };
+  const dm = { role: "dm", name: "Kevin" };
+  const player = { role: "player", name: "Dan" };
+  const hero = { id: "hero", controller: { name: "Dan" }, initiative: 12, initiativeOrder: 1 };
+  const cone = placementToken("cone", spell, point, dm, hero);
+  assert.equal(cone.hidden, true);
+  assert.equal(placementToken("cone", spell, point, player, hero).hidden, false);
+  assert.equal(placementName([cone], spell), "Spell Cone 2");
+  const wolf = { name: "Wolf", defaultHp: 7, defaultSpeed: 40, speeds: {}, artAsset: "wolf" };
+  const summon = placementToken("wolf", wolf, point, player, hero);
+  assert.equal(summon.kind, "summon");
+  assert.equal(summon.initiativeOrder, 1);
+  assert.equal(summon.summonerTokenId, "hero");
+  assert.equal(summon.hp, 7);
+  assert.equal(placementToken("wolf", wolf, point, dm).kind, "monster");
 });

@@ -1,9 +1,10 @@
+import { cleanId, cleanText } from "../../shared/input.ts";
 import { annotationGeometryIsBounded } from "../../shared/annotation-geometry.ts";
 import { ensureSharedFogPolygon } from "../../shared/fog-of-war.ts";
-import { mapSetupFromPackage, parseMapPackage } from "../../shared/map-package.ts";
+import { mapSetupFromPackage, readMapPackage } from "../../shared/map-package.ts";
 import type { SharedAnnotation } from "../../shared/contracts.ts";
 import type { AnnotationFogRepository } from "../ports/annotation-fog-repository.ts";
-import { commandError, requireDm, type CommandContextFor, type CommandOutcome } from "./types.ts";
+import { commandError, success, requireDm, type CommandContextFor, type CommandOutcome } from "./types.ts";
 
 const PING_TTL_MS = 2_000;
 const SPOTLIGHT_TTL_MS = 6_500;
@@ -18,7 +19,7 @@ export async function setStrictMovement(context: AnnotationFogCommandContext<"se
   const denied = requireDm(context);
   if (denied) return denied;
   await context.repository.updateStrictMovement(context.encounter.id, context.payload.enabled, context.now);
-  await finish(context, "strict_movement_changed", {
+  await context.services.commit("strict_movement_changed", {
     from: context.encounter.strictMovement,
     to: context.payload.enabled,
   });
@@ -29,7 +30,7 @@ export async function setFogMode(context: AnnotationFogCommandContext<"set-fog-m
   const denied = requireDm(context);
   if (denied) return denied;
   const mode = context.payload.mode;
-  const map = mapPackage(context.encounter.activeMapPackageJson);
+  const map = readMapPackage(context.encounter.activeMapPackageJson);
   if (!map) return commandError("Apply a map before enabling fog of war.", 400);
   const previousMode = map.fog.mode;
   const next = {
@@ -43,7 +44,7 @@ export async function setFogMode(context: AnnotationFogCommandContext<"set-fog-m
     },
   };
   await context.repository.updateActiveMapSetup(context.encounter.id, JSON.stringify(mapSetupFromPackage(next)), context.now);
-  await finish(context, "fog_mode_changed", { from: previousMode, to: mode });
+  await context.services.commit("fog_mode_changed", { from: previousMode, to: mode });
   return success(context, { updated: true });
 }
 
@@ -52,7 +53,7 @@ export async function setVisionDoorOpen(context: AnnotationFogCommandContext<"se
   if (denied) return denied;
   const doorId = cleanId(context.payload.doorId);
   if (!doorId) return commandError("Choose a vision door and whether it is open.", 400);
-  const map = mapPackage(context.encounter.activeMapPackageJson);
+  const map = readMapPackage(context.encounter.activeMapPackageJson);
   if (!map) return commandError("Apply a map before changing vision doors.", 400);
   if (!map.fog.doors.some((door) => door.id === doorId)) return commandError("That vision door no longer exists.", 404);
   const next = {
@@ -63,19 +64,19 @@ export async function setVisionDoorOpen(context: AnnotationFogCommandContext<"se
     },
   };
   await context.repository.updateActiveMapSetup(context.encounter.id, JSON.stringify(mapSetupFromPackage(next)), context.now);
-  await finish(context, "vision_door_changed", { doorId, open: context.payload.open });
+  await context.services.commit("vision_door_changed", { doorId, open: context.payload.open });
   return success(context, { updated: true });
 }
 
 export async function updateSharedFog(context: AnnotationFogCommandContext<"update-shared-fog">): Promise<CommandOutcome> {
   const denied = requireDm(context);
   if (denied) return denied;
-  const map = mapPackage(context.encounter.activeMapPackageJson);
+  const map = readMapPackage(context.encounter.activeMapPackageJson);
   if (!map) return commandError("Apply a map before changing shared fog.", 400);
-  const candidate = mapPackage(JSON.stringify({ ...map, fog: { ...map.fog, sharedPolygon: context.payload.polygon } }));
+  const candidate = readMapPackage({ ...map, fog: { ...map.fog, sharedPolygon: context.payload.polygon } });
   if (!candidate || candidate.fog.sharedPolygon.length < 3) return commandError("Shared fog needs at least three valid corners inside the map.", 400);
   await context.repository.updateActiveMapSetup(context.encounter.id, JSON.stringify(mapSetupFromPackage(candidate)), context.now);
-  await finish(context, "shared_fog_changed", { cornerCount: candidate.fog.sharedPolygon.length });
+  await context.services.commit("shared_fog_changed", { cornerCount: candidate.fog.sharedPolygon.length });
   return success(context, { updated: true });
 }
 
@@ -117,7 +118,7 @@ export async function addAnnotation(context: AnnotationFogCommandContext<"add-an
   if (!await context.repository.insertAnnotation(context.encounter.id, annotation)) {
     return commandError("This scenario has reached its annotation limit. Clear old annotations before adding another.", 409);
   }
-  await finish(context, "annotation_added", { annotationId, annotation });
+  await context.services.commit("annotation_added", { annotationId, annotation });
   return success(context, { added: true, annotationId });
 }
 
@@ -127,7 +128,7 @@ export async function clearAnnotations(context: AnnotationFogCommandContext<"cle
   const annotations = await context.repository.listDurableAnnotations(context.encounter.id);
   if (annotations.length === 0) return commandError("There are no durable drawings to clear.", 409);
   await context.repository.clearDurableAnnotations(context.encounter.id);
-  await finish(context, "annotations_cleared", { annotations });
+  await context.services.commit("annotations_cleared", { annotations });
   return success(context, { cleared: true, count: annotations.length });
 }
 
@@ -141,30 +142,6 @@ export async function removeAnnotation(context: AnnotationFogCommandContext<"rem
   if (!await context.repository.removeAnnotation(context.encounter.id, annotationId)) {
     return commandError("That line was already removed.", 409);
   }
-  await finish(context, "annotation_removed", { annotationId, annotation });
+  await context.services.commit("annotation_removed", { annotationId, annotation });
   return success(context, { removed: true });
-}
-
-async function finish(context: AnnotationFogCommandContext, type: string, payload: Record<string, unknown>) {
-  await context.services.commit(type, payload);
-}
-
-async function success(context: AnnotationFogCommandContext, payload: Record<string, unknown>): Promise<CommandOutcome> {
-  return { payload: { ...payload, state: await context.services.loadState() } };
-}
-
-function mapPackage(value: unknown) {
-  try {
-    return parseMapPackage(typeof value === "string" ? JSON.parse(value) : value);
-  } catch {
-    return null;
-  }
-}
-
-function cleanText(value: unknown, max: number): string {
-  return typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, max) : "";
-}
-
-function cleanId(value: unknown): string {
-  return typeof value === "string" ? value.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64) : "";
 }

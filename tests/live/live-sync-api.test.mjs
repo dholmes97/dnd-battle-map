@@ -9,7 +9,7 @@ if (!baseUrl) {
 }
 
 const code = "EMBER-KEEP";
-const endpoint = (action) => `${baseUrl}/api/encounters/${code}/${action}`;
+const endpoint = (action, encounterCode = code) => `${baseUrl}/api/encounters/${encounterCode}/${action}`;
 const FIXED_IDENTITIES = Object.freeze({
   dan: { id: "identity-dan", name: "Dan", role: "player", tokenId: "token-bronze-warden" },
   barry: { id: "identity-barry", name: "Barry", role: "player", tokenId: "token-ash-mystic" },
@@ -17,8 +17,8 @@ const FIXED_IDENTITIES = Object.freeze({
   kevin: { id: "identity-kevin", name: "Kevin", role: "dm", tokenId: null },
 });
 
-async function request(action, options = {}) {
-  const response = await fetch(endpoint(action), {
+async function request(action, options, encounterCode) {
+  const response = await fetch(endpoint(action, encounterCode), {
     ...options,
     headers: { "content-type": "application/json", ...(options.headers ?? {}) },
   });
@@ -35,16 +35,11 @@ function participantBody(participant, tokenId, extra = {}) {
   });
 }
 
-function sessionBody(participant) {
-  return JSON.stringify({
-    participantId: participant.id,
-    sessionSecret: participant.sessionSecret,
-  });
+function sessionHeaders(participant) {
+  return { "x-participant-id": participant.id, "x-session-secret": participant.sessionSecret };
 }
 
-async function join(name, role = "player") {
-  const identity = Object.values(FIXED_IDENTITIES).find((candidate) => candidate.name === name);
-  assert.ok(identity, `Missing fixed identity for ${name}`);
+async function login(identity) {
   const loginResponse = await fetch(`${baseUrl}/api/auth/dev-login`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -53,18 +48,25 @@ async function join(name, role = "player") {
   assert.equal(loginResponse.status, 200);
   const cookie = loginResponse.headers.get("set-cookie")?.split(";", 1)[0];
   assert.ok(cookie);
+  return cookie;
+}
+
+async function joinIdentity(identity, { campaignId = "campaign-force-of-nature", encounterCode = code } = {}) {
+  const { name, role } = identity;
+  const cookie = await login(identity);
   const result = await request("join", {
     method: "POST",
     headers: { cookie },
-    body: JSON.stringify({ campaignId: "campaign-force-of-nature", participantName: "Spoofed", role: role === "dm" ? "player" : "dm" }),
-  });
-  assert.equal(result.response.status, 200);
+    body: JSON.stringify({ campaignId, participantName: "Spoofed", role: role === "dm" ? "player" : "dm" }),
+  }, encounterCode);
+  assert.equal(result.response.status, 200, result.body.error);
   assert.match(result.body.participantId, /^[a-f0-9-]{36}$/);
   assert.match(result.body.sessionSecret, /^[a-f0-9-]{36}$/);
   return {
     state: result.body.state,
     participant: {
       id: result.body.participantId,
+      encounterCode,
       name,
       role,
       sessionSecret: result.body.sessionSecret,
@@ -72,37 +74,23 @@ async function join(name, role = "player") {
   };
 }
 
-async function joinIdentity(identity) {
-  return join(identity.name, identity.role);
+function moveToken(participant, tokenId, destination) {
+  return request("move", { method: "POST", body: participantBody(participant, tokenId, destination) }, participant.encounterCode);
 }
 
-async function command(participant, name, extra = {}) {
+function command(participant, name, extra = {}) {
   return request("command", {
     method: "POST",
-    body: JSON.stringify({
-      participantId: participant.id,
-      sessionSecret: participant.sessionSecret,
-      command: name,
-      ...extra,
-    }),
-  });
+    body: participantBody(participant, extra.tokenId, { command: name, ...extra }),
+  }, participant.encounterCode);
 }
 
-async function viewerState(participant) {
-  return request("state", {
-    method: "GET",
-    headers: {
-      "x-participant-id": participant.id,
-      "x-session-secret": participant.sessionSecret,
-    },
-  });
+function viewerState(participant) {
+  return request("state", { method: "GET", headers: sessionHeaders(participant) }, participant.encounterCode);
 }
 
 test("lists durable scenarios for the join chooser", async () => {
-  const loginResponse = await fetch(`${baseUrl}/api/auth/dev-login`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ identityId: "identity-kevin" }),
-  });
-  const cookie = loginResponse.headers.get("set-cookie")?.split(";", 1)[0];
+  const cookie = await login(FIXED_IDENTITIES.kevin);
   const response = await fetch(`${baseUrl}/api/encounters`, { headers: { accept: "application/json", cookie } });
   assert.equal(response.status, 200);
   const body = await response.json();
@@ -141,15 +129,15 @@ test("temporary pings and spotlights stay out of undo history", async () => {
   assert.equal(neonSpotlight.body.state.undo.available, before.body.undo.available);
 });
 
-async function waitForPolledState(since, predicate, timeoutMs = 15_000, headers = {}) {
+async function waitForPolledState(participant, since, predicate, timeoutMs = 15_000) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   let lastVersion = since;
   try {
     while (true) {
-      const response = await fetch(`${endpoint("events")}?since=${lastVersion}`, {
+      const response = await fetch(`${endpoint("events", participant.encounterCode)}?since=${lastVersion}`, {
         signal: controller.signal,
-        headers: { accept: "application/json", ...headers },
+        headers: { accept: "application/json", ...sessionHeaders(participant) },
       });
       if (response.status === 204) {
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -203,7 +191,12 @@ test("the creature catalog pages metadata and serves artwork only on request", a
   const artworkContentType = artworkResponse.headers.get("content-type") ?? "";
   assert.match(artworkContentType, /^image\/(?:webp|png)$/);
   if (artworkContentType.startsWith("image/webp")) {
-    assert.equal(artworkResponse.headers.get("x-creature-asset-source"), "r2-display-webp-v1");
+    const source = artworkResponse.headers.get("x-creature-asset-source");
+    if (source === "local-development-webp") {
+      assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseUrl).hostname));
+    } else {
+      assert.equal(source, "r2-display-webp-v1");
+    }
   }
   const thumbnailResponse = await fetch(`${baseUrl}${catalog.items[0].thumbnailAsset}`);
   assert.equal(thumbnailResponse.status, 200);
@@ -343,10 +336,7 @@ test("fixed identities independently move disposable summons without reservation
     assert.equal((await viewerState(barry)).body.tokens.find((token) => token.id === genericSquare.body.tokenId).size, "huge");
     const forbiddenResize = await command(dan, "resize-spell-effect", { tokenId: flamingSphere.body.tokenId, size: "large" });
     assert.equal(forbiddenResize.response.status, 403);
-    const moveMoonbeam = await request("move", {
-      method: "POST",
-      body: participantBody(dan, moonbeam.body.tokenId, { x: 9.25, y: 6.25 }),
-    });
+    const moveMoonbeam = await moveToken(dan, moonbeam.body.tokenId, { x: 9.25, y: 6.25 });
     assert.equal(moveMoonbeam.response.status, 200);
     assert.equal(moveMoonbeam.body.distance, 0);
     assert.equal(moveMoonbeam.body.movementUsed, 0);
@@ -383,7 +373,7 @@ test("fixed identities independently move disposable summons without reservation
 
     const heartbeat = await request("heartbeat", {
       method: "POST",
-      body: sessionBody(dan),
+      body: participantBody(dan),
     });
     assert.equal(heartbeat.response.status, 200);
     assert.deepEqual(heartbeat.body, { present: true });
@@ -416,20 +406,14 @@ test("fixed identities independently move disposable summons without reservation
     });
     assert.equal(spoofedMove.response.status, 401);
 
-    const unauthorizedMove = await request("move", {
-      method: "POST",
-      body: participantBody(barry, aliceToken.id, destinationA),
-    });
+    const unauthorizedMove = await moveToken(barry, aliceToken.id, destinationA);
     assert.equal(unauthorizedMove.response.status, 403);
 
     const strictOff = await command(dm, "set-strict-movement", { enabled: false });
     assert.equal(strictOff.response.status, 200);
     assert.equal(strictOff.body.state.encounter.strictMovement, false);
     const openDestination = destinationFor(aliceToken, initial.grid, 0.431, 1.183);
-    const openMove = await request("move", {
-      method: "POST",
-      body: participantBody(barry, aliceToken.id, openDestination),
-    });
+    const openMove = await moveToken(barry, aliceToken.id, openDestination);
     assert.equal(openMove.response.status, 200);
     assert.deepEqual(
       (({ x, y }) => ({ x, y }))(openMove.body.state.tokens.find((token) => token.id === aliceToken.id)),
@@ -438,9 +422,9 @@ test("fixed identities independently move disposable summons without reservation
     const strictRestored = await command(dm, "set-strict-movement", { enabled: true });
     assert.equal(strictRestored.response.status, 200);
 
-    const beforeMoves = await request("state", { method: "GET" });
+    const beforeMoves = await viewerState(dm);
     const observedMoves = waitForPolledState(
-      beforeMoves.body.encounter.version,
+      dm, beforeMoves.body.encounter.version,
       (nextState) => {
         const nextA = nextState.tokens.find((token) => token.id === aliceToken.id);
         const nextB = nextState.tokens.find((token) => token.id === bobToken.id);
@@ -451,20 +435,14 @@ test("fixed identities independently move disposable summons without reservation
     await new Promise((resolve) => setTimeout(resolve, 100));
 
     const moveStartedAt = performance.now();
-    const [moveA, moveB] = await Promise.all([
-      request("move", {
-        method: "POST",
-        body: participantBody(dan, aliceToken.id, destinationA),
-      }),
-      request("move", {
-        method: "POST",
-        body: participantBody(barry, bobToken.id, destinationB),
-      }),
+    const [moveA, moveB, received] = await Promise.all([
+      moveToken(dan, aliceToken.id, destinationA),
+      moveToken(barry, bobToken.id, destinationB),
+      observedMoves,
     ]);
     assert.equal(moveA.response.status, 200);
     assert.equal(moveB.response.status, 200);
 
-    const received = await observedMoves;
     const propagationMs = performance.now() - moveStartedAt;
     const receivedA = received.tokens.find((token) => token.id === aliceToken.id);
     const receivedB = received.tokens.find((token) => token.id === bobToken.id);
@@ -474,14 +452,11 @@ test("fixed identities independently move disposable summons without reservation
 
     const reconnectedDan = (await joinIdentity(FIXED_IDENTITIES.dan)).participant;
     const reconnectDestination = destinationFor(receivedA, initial.grid, 0.427, 0.733);
-    const reconnectMove = await request("move", {
-      method: "POST",
-      body: participantBody(reconnectedDan, aliceToken.id, reconnectDestination),
-    });
+    const reconnectMove = await moveToken(reconnectedDan, aliceToken.id, reconnectDestination);
     assert.equal(reconnectMove.response.status, 200);
     const originalSessionStillValid = await request("heartbeat", {
       method: "POST",
-      body: sessionBody(dan),
+      body: participantBody(dan),
     });
     assert.equal(originalSessionStillValid.response.status, 200);
 
@@ -521,16 +496,10 @@ test("the last accepted move wins when two authorized clients move the same toke
     });
     assert.equal(retiredLockEndpoint.status, 404);
 
-    const firstMove = await request("move", {
-      method: "POST",
-      body: participantBody(firstDan, tokenId, { x: 5.125, y: 4.625 }),
-    });
+    const firstMove = await moveToken(firstDan, tokenId, { x: 5.125, y: 4.625 });
     assert.equal(firstMove.response.status, 200);
 
-    const secondMove = await request("move", {
-      method: "POST",
-      body: participantBody(secondDan, tokenId, { x: 6.375, y: 5.875 }),
-    });
+    const secondMove = await moveToken(secondDan, tokenId, { x: 6.375, y: 5.875 });
     assert.equal(secondMove.response.status, 200);
 
     const confirmed = await viewerState(dm);
@@ -621,411 +590,350 @@ test("map drafts persist privately and applying a draft resizes the shared autho
   }
 });
 
-test("initiative, turn groups, tactical state, visibility, setup, and undo stay authoritative", async () => {
-  const suffix = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-  const dm = (await joinIdentity(FIXED_IDENTITIES.kevin)).participant;
-  const player = (await joinIdentity(FIXED_IDENTITIES.dan)).participant;
-  const latePlayer = (await joinIdentity(FIXED_IDENTITIES.scott)).participant;
-  const createdIds = [];
-  let originalStatus;
-  let originalStrictMovement;
-  try {
-    const initial = await viewerState(dm);
-    assert.equal(initial.response.status, 200);
-    originalStatus = initial.body.encounter.status;
-    originalStrictMovement = initial.body.encounter.strictMovement;
-    const strictOn = await command(dm, "set-strict-movement", { enabled: true });
-    assert.equal(strictOn.response.status, 200);
-
-    const configure = await command(dm, "configure-encounter", {
-      status: "paused",
+async function createCombatTable(t, name) {
+  const cookie = await login(FIXED_IDENTITIES.kevin);
+  async function campaignRequest(path, body, method = "POST") {
+    const response = await fetch(`${baseUrl}/api/campaigns${path}`, {
+      method, headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body),
     });
-    assert.equal(configure.response.status, 200);
-    assert.equal(configure.body.state.encounter.status, "paused");
-
-    const character = await command(dm, "create-token", {
-      name: "Dar'eleth",
-      kind: "character",
-      size: "medium",
-      speed: 30,
-      armorClass: 18,
-      hp: 24,
-      maxHp: 24,
-      artAsset: "/assets/tokens/characters/dareleth-paladin-01.png",
-      x: 2.25,
-      y: 2.5,
-    });
-    assert.equal(character.response.status, 200);
-    const characterId = character.body.tokenId;
-    createdIds.push(characterId);
-
-    const monster = await command(dm, "create-token", {
-      name: `Warg ${suffix}`,
-      kind: "monster",
-      size: "large",
-      speed: 40,
-      armorClass: 14,
-      hp: 20,
-      maxHp: 40,
-      artAsset: "/creature-assets/tokens/monsters/shadow-dire-warg-01.png",
-      hidden: true,
-      x: initial.body.grid.width - 0.1,
-      y: initial.body.grid.height - 0.1,
-    });
-    assert.equal(monster.response.status, 200);
-    const monsterId = monster.body.tokenId;
-    createdIds.push(monsterId);
-    const placedMonster = monster.body.state.tokens.find((token) => token.id === monsterId);
-    assert.deepEqual(
-      { size: placedMonster.size, x: placedMonster.x, y: placedMonster.y },
-      { size: "large", x: initial.body.grid.width - 0.86, y: initial.body.grid.height - 0.86 },
-    );
-
-    const secondMonster = await command(dm, "create-token", {
-      name: `Warg ${suffix} 2`,
-      kind: "monster",
-      size: "large",
-      speed: 40,
-      hp: 40,
-      maxHp: 40,
-      artAsset: "/creature-assets/tokens/monsters/shadow-dire-warg-01.png",
-      x: 12,
-      y: 7,
-    });
-    assert.equal(secondMonster.response.status, 200);
-    const secondMonsterId = secondMonster.body.tokenId;
-    createdIds.push(secondMonsterId);
-
-    const untrackedCharacter = await command(dm, "create-token", {
-      name: "Malichar",
-      kind: "character",
-      size: "medium",
-      speed: 30,
-      artAsset: "/assets/tokens/characters/malichar-rogue-01.png",
-      x: 6.5,
-      y: 8.5,
-    });
-    assert.equal(untrackedCharacter.response.status, 200);
-    const untrackedCharacterId = untrackedCharacter.body.tokenId;
-    createdIds.push(untrackedCharacterId);
-
-    const inheritedSummon = await command(dm, "create-token", {
-      name: `Imp ${suffix}`,
-      kind: "summon",
-      size: "tiny",
-      speed: 40,
-      artAsset: "/creature-assets/tokens/creatures/imp-01.png",
-      summonerTokenId: untrackedCharacterId,
-      x: 7.5,
-      y: 8.5,
-    });
-    assert.equal(inheritedSummon.response.status, 200);
-    const inheritedSummonId = inheritedSummon.body.tokenId;
-    createdIds.push(inheritedSummonId);
-    const inheritedSummonToken = inheritedSummon.body.state.tokens.find((token) => token.id === inheritedSummonId);
-    assert.equal(inheritedSummonToken.controller.name, "Scott");
-    assert.equal(inheritedSummonToken.artAsset, "/creature-assets/display/v1/tokens/creatures/imp-01.webp");
-
-    const summon = await command(dm, "create-token", {
-      name: `Griffon ${suffix}`,
-      kind: "summon",
-      size: "large",
-      speed: 35,
-      armorClass: 12,
-      hp: 12,
-      maxHp: 12,
-      artAsset: "/creature-assets/tokens/monsters/hungry-01.png",
-      summonerTokenId: characterId,
-      x: 3.25,
-      y: 2.5,
-    });
-    assert.equal(summon.response.status, 200);
-    const summonId = summon.body.tokenId;
-    createdIds.push(summonId);
-    assert.equal(summon.body.state.tokens.find((token) => token.id === summonId).controller.name, "Dan");
-
-    const playerHiddenState = await viewerState(player);
-    assert.equal(playerHiddenState.body.tokens.some((token) => token.id === monsterId), false);
-    const dmHiddenState = await viewerState(dm);
-    assert.equal(dmHiddenState.body.tokens.find((token) => token.id === monsterId).hp, 20);
-    assert.equal(dmHiddenState.body.tokens.find((token) => token.id === monsterId).armorClass, 14);
-
-    let reveal = await command(dm, "update-token", { tokenId: monsterId, hidden: false, size: "huge" });
-    assert.equal(reveal.response.status, 200);
-    let resizedMonster = reveal.body.state.tokens.find((token) => token.id === monsterId);
-    assert.deepEqual(
-      { size: resizedMonster.size, x: resizedMonster.x, y: resizedMonster.y },
-      { size: "huge", x: initial.body.grid.width - 1.29, y: initial.body.grid.height - 1.29 },
-    );
-    const undoResize = await command(dm, "undo");
-    assert.equal(undoResize.response.status, 200);
-    const restoredMonster = undoResize.body.state.tokens.find((token) => token.id === monsterId);
-    assert.deepEqual(
-      { size: restoredMonster.size, x: restoredMonster.x, y: restoredMonster.y, hidden: restoredMonster.hidden },
-      { size: "large", x: initial.body.grid.width - 0.86, y: initial.body.grid.height - 0.86, hidden: true },
-    );
-    reveal = await command(dm, "update-token", { tokenId: monsterId, hidden: false, size: "huge" });
-    resizedMonster = reveal.body.state.tokens.find((token) => token.id === monsterId);
-    assert.equal(resizedMonster.size, "huge");
-    const playerVisibleState = await viewerState(player);
-    const coarseMonster = playerVisibleState.body.tokens.find((token) => token.id === monsterId);
-    assert.equal(coarseMonster.hp, null);
-    assert.equal(coarseMonster.maxHp, null);
-    assert.equal(coarseMonster.armorClass, null);
-    assert.equal(coarseMonster.healthState, "bloodied");
-    const ownedCharacter = playerVisibleState.body.tokens.find((token) => token.id === characterId);
-    const ownedSummon = playerVisibleState.body.tokens.find((token) => token.id === summonId);
-    assert.equal(ownedCharacter.hp, 24);
-    assert.equal(ownedCharacter.armorClass, 18);
-    assert.equal(ownedSummon.armorClass, 12);
-
-    const playerInitiative = await command(player, "set-initiative", { tokenId: characterId, initiative: 99 });
-    assert.equal(playerInitiative.response.status, 200);
-    const monsterInitiative = await command(dm, "set-initiative-group", { tokenIds: [monsterId, secondMonsterId], initiative: 12 });
-    assert.equal(monsterInitiative.response.status, 200);
-    const undoMonsterGroup = await command(dm, "undo");
-    assert.equal(undoMonsterGroup.response.status, 200);
-    assert.equal(undoMonsterGroup.body.actionType, "initiative_group_set");
-    assert.equal(undoMonsterGroup.body.state.tokens.find((token) => token.id === monsterId).initiativeGroupId, null);
-    const redoMonsterGroup = await command(dm, "redo");
-    assert.equal(redoMonsterGroup.response.status, 200);
-    assert.equal(redoMonsterGroup.body.actionType, "initiative_group_set");
-    const start = await command(dm, "start-combat");
-    assert.equal(start.response.status, 200);
-    assert.equal(start.body.state.encounter.currentRound, 1);
-    const activeHero = start.body.state.tokens.find((token) => token.id === characterId);
-    const activeSummon = start.body.state.tokens.find((token) => token.id === summonId);
-    const groupedMonster = start.body.state.tokens.find((token) => token.id === monsterId);
-    const groupedMonsterPeer = start.body.state.tokens.find((token) => token.id === secondMonsterId);
-    assert.equal(activeHero.initiativeOrder, activeSummon.initiativeOrder);
-    assert.equal(activeHero.initiativeOrder, start.body.state.encounter.activeInitiativeOrder);
-    assert.equal(groupedMonster.initiativeOrder, groupedMonsterPeer.initiativeOrder);
-
-    const splitMonster = await command(dm, "set-initiative", { tokenId: secondMonsterId, initiative: 13 });
-    assert.equal(splitMonster.response.status, 200);
-    const splitMonsterA = splitMonster.body.state.tokens.find((token) => token.id === monsterId);
-    const splitMonsterB = splitMonster.body.state.tokens.find((token) => token.id === secondMonsterId);
-    assert.notEqual(splitMonsterA.initiativeOrder, splitMonsterB.initiativeOrder);
-    assert.equal(
-      splitMonster.body.state.tokens.find((token) => token.id === characterId).initiativeOrder,
-      splitMonster.body.state.encounter.activeInitiativeOrder,
-    );
-    const regroupDuringCombat = await command(dm, "set-initiative-group", { tokenIds: [monsterId, secondMonsterId], initiative: 12 });
-    assert.equal(regroupDuringCombat.response.status, 200);
-    assert.equal(
-      regroupDuringCombat.body.state.tokens.find((token) => token.id === monsterId).initiativeOrder,
-      regroupDuringCombat.body.state.tokens.find((token) => token.id === secondMonsterId).initiativeOrder,
-    );
-    assert.equal(
-      regroupDuringCombat.body.state.tokens.find((token) => token.id === characterId).initiativeOrder,
-      regroupDuringCombat.body.state.encounter.activeInitiativeOrder,
-    );
-
-    const untrackedMove = await request("move", {
-      method: "POST",
-      body: participantBody(latePlayer, untrackedCharacterId, {
-        x: 7.35,
-        y: 8.15,
-      }),
-    });
-    assert.equal(untrackedMove.response.status, 200);
-    assert.deepEqual(
-      (({ x, y }) => ({ x, y }))(
-        untrackedMove.body.state.tokens.find((token) => token.id === untrackedCharacterId),
-      ),
-      { x: 7.35, y: 8.15 },
-    );
-
-    const inheritedSummonMove = await request("move", {
-      method: "POST",
-      body: participantBody(latePlayer, inheritedSummonId, {
-        x: 8.1,
-        y: 8.2,
-      }),
-    });
-    assert.equal(inheritedSummonMove.response.status, 200, JSON.stringify(inheritedSummonMove.body));
-    assert.equal(
-      inheritedSummonMove.body.state.tokens.find((token) => token.id === inheritedSummonId).controller.name,
-      "Scott",
-    );
-
-    const unauthorizedMonsterMove = await request("move", {
-      method: "POST",
-      body: participantBody(player, monsterId, { x: 7.5, y: 7.5 }),
-    });
-    assert.equal(unauthorizedMonsterMove.response.status, 403);
-
-    const strictOffDuringCombat = await command(dm, "set-strict-movement", { enabled: false });
-    assert.equal(strictOffDuringCombat.response.status, 200);
-    assert.notEqual(
-      strictOffDuringCombat.body.state.tokens.find((token) => token.id === monsterId).initiativeOrder,
-      strictOffDuringCombat.body.state.encounter.activeInitiativeOrder,
-    );
-    const openNonActiveMove = await request("move", {
-      method: "POST",
-      body: participantBody(player, monsterId, { x: 9.5, y: 7.5 }),
-    });
-    assert.equal(openNonActiveMove.response.status, 200, JSON.stringify(openNonActiveMove.body));
-    const strictBackOnDuringCombat = await command(dm, "set-strict-movement", { enabled: true });
-    assert.equal(strictBackOnDuringCombat.response.status, 200);
-
-    const move = await request("move", {
-      method: "POST",
-      body: participantBody(player, characterId, {
-        x: 4.25,
-        y: 3.5,
-      }),
-    });
-    assert.equal(move.response.status, 200);
-    assert.equal(move.body.distance, 10);
-    assert.equal(move.body.movementUsed, 10);
-
-    const overBudgetMove = await request("move", {
-      method: "POST",
-      body: participantBody(player, characterId, {
-        x: 10.25,
-        y: 3.5,
-      }),
-    });
-    assert.equal(overBudgetMove.response.status, 200);
-    assert.equal(overBudgetMove.body.distance, 40);
-    assert.equal(overBudgetMove.body.movementUsed, 40);
-    assert.equal(overBudgetMove.body.overBudget, true);
-    assert.deepEqual(overBudgetMove.body.state.tokens.find((token) => token.id === characterId).movementOrigin, { x: 2.25, y: 2.5 });
-
-    const revisedMove = await request("move", {
-      method: "POST",
-      body: participantBody(player, characterId, {
-        x: 5.25,
-        y: 3.5,
-      }),
-    });
-    assert.equal(revisedMove.response.status, 200);
-    assert.equal(revisedMove.body.distance, 15);
-    assert.equal(revisedMove.body.movementUsed, 15);
-    assert.equal(revisedMove.body.overBudget, false);
-    const afterOverBudgetMove = await viewerState(player);
-    assert.deepEqual(
-      (({ x, y, movementUsed, movementOrigin }) => ({ x, y, movementUsed, movementOrigin }))(
-        afterOverBudgetMove.body.tokens.find((token) => token.id === characterId),
-      ),
-      { x: 5.25, y: 3.5, movementUsed: 15, movementOrigin: { x: 2.25, y: 2.5 } },
-    );
-
-    const dmOverrideMove = await request("move", {
-      method: "POST",
-      body: participantBody(dm, monsterId, {
-        x: 0.4,
-        y: 7.7,
-      }),
-    });
-    assert.equal(dmOverrideMove.response.status, 200);
-    assert.ok(dmOverrideMove.body.distance > 40);
-
-    const concentration = await command(player, "add-effect", {
-      tokenId: characterId,
-      name: "Bless",
-      effectType: "concentration",
-      durationRounds: 1,
-    });
-    assert.equal(concentration.response.status, 200);
-    const damage = await command(player, "apply-hp", { tokenId: characterId, delta: -5 });
-    assert.equal(damage.response.status, 200);
-    assert.equal(damage.body.concentrationCheckRequired, true);
-
-    const summonEnd = await command(player, "end-turn", { tokenId: summonId });
-    assert.equal(summonEnd.response.status, 200);
-    assert.equal(summonEnd.body.advanced, true);
-    assert.notEqual(summonEnd.body.state.encounter.activeInitiativeOrder, activeHero.initiativeOrder);
-
-    const correction = await command(dm, "correct-turn", {
-      round: 2,
-      activeOrder: activeHero.initiativeOrder,
-    });
-    assert.equal(correction.response.status, 200);
-    assert.equal(correction.body.state.encounter.currentRound, 2);
-    assert.equal(correction.body.state.tokens.find((token) => token.id === characterId).movementUsed, 0);
-    assert.equal(correction.body.state.tokens.find((token) => token.id === characterId).movementOrigin, null);
-    assert.equal(
-      correction.body.state.tokens.find((token) => token.id === characterId).effects[0].due,
-      true,
-    );
-
-    const forbiddenSpotlight = await command(player, "add-annotation", {
-      annotationType: "spotlight",
-      x: 5,
-      y: 5,
-    });
-    assert.equal(forbiddenSpotlight.response.status, 403);
-    const drawing = await command(player, "add-annotation", {
-      annotationType: "drawing",
-      x: 1,
-      y: 1,
-      x2: 2,
-      y2: 2,
-    });
-    assert.equal(drawing.response.status, 200);
-    assert.ok(drawing.body.state.annotations.some((annotation) => annotation.id === drawing.body.annotationId));
-    assert.ok(drawing.body.state.undo.available > 0);
-    const undo = await command(player, "undo");
-    assert.equal(undo.response.status, 200);
-    assert.equal(undo.body.actionType, "annotation_added");
-    assert.equal(undo.body.state.annotations.some((annotation) => annotation.id === drawing.body.annotationId), false);
-
-    const erasableDrawing = await command(player, "add-annotation", {
-      annotationType: "drawing",
-      x: 2,
-      y: 2,
-      x2: 4,
-      y2: 3,
-    });
-    assert.equal(erasableDrawing.response.status, 200);
-    const eraseOwnDrawing = await command(player, "remove-annotation", {
-      annotationId: erasableDrawing.body.annotationId,
-    });
-    assert.equal(eraseOwnDrawing.response.status, 200);
-    assert.equal(eraseOwnDrawing.body.state.annotations.some((annotation) => annotation.id === erasableDrawing.body.annotationId), false);
-    const undoErase = await command(player, "undo");
-    assert.equal(undoErase.response.status, 200);
-    assert.equal(undoErase.body.actionType, "annotation_removed");
-    assert.equal(undoErase.body.state.annotations.some((annotation) => annotation.id === erasableDrawing.body.annotationId), true);
-
-    const dmDrawing = await command(dm, "add-annotation", {
-      annotationType: "drawing",
-      x: 5,
-      y: 2,
-      x2: 6,
-      y2: 4,
-    });
-    assert.equal(dmDrawing.response.status, 200);
-    const forbiddenErase = await command(player, "remove-annotation", {
-      annotationId: dmDrawing.body.annotationId,
-    });
-    assert.equal(forbiddenErase.response.status, 403);
-    const dmErase = await command(dm, "remove-annotation", {
-      annotationId: dmDrawing.body.annotationId,
-    });
-    assert.equal(dmErase.response.status, 200);
-
-    const resetSetup = await command(dm, "configure-encounter", {
-      status: "setup",
-    });
-    assert.equal(resetSetup.response.status, 200);
-    assert.equal(resetSetup.body.state.encounter.currentRound, 0);
-    assert.equal(resetSetup.body.state.encounter.activeInitiativeOrder, null);
-    assert.ok(resetSetup.body.state.tokens.every((token) => token.initiativeOrder === null));
-    originalStatus = null;
-  } finally {
-    for (const tokenId of createdIds.reverse()) {
-      await command(dm, "delete-token", { tokenId }).catch(() => null);
-    }
-    if (originalStatus) {
-      await command(dm, "configure-encounter", { status: originalStatus }).catch(() => null);
-    }
-    if (typeof originalStrictMovement === "boolean") {
-      await command(dm, "set-strict-movement", { enabled: originalStrictMovement }).catch(() => null);
-    }
+    const result = await response.json();
+    assert.equal(response.status, method === "POST" ? 201 : 200, result.error);
+    return result;
   }
+
+  const access = await campaignRequest("", {
+    name,
+    players: [
+      { identityId: FIXED_IDENTITIES.dan.id, character: { name: "Dar'eleth", className: "Paladin", maxHp: 24, armorClass: 18, speed: 30 } },
+      { identityId: FIXED_IDENTITIES.scott.id, character: { name: "Malichar", className: "Rogue", maxHp: 22, armorClass: 15, speed: 30 } },
+    ],
+  });
+  const campaign = access.items.find((item) => item.name === name);
+  assert.ok(campaign);
+  t.after(() => campaignRequest(`/${campaign.id}`, { name, confirmSlug: campaign.slug }, "DELETE"));
+  const { scenario } = await campaignRequest(`/${campaign.id}/encounters`, { name: "Initiative exercise" });
+  const table = { campaignId: campaign.id, encounterCode: scenario.code };
+  return Promise.all([FIXED_IDENTITIES.kevin, FIXED_IDENTITIES.dan, FIXED_IDENTITIES.scott]
+    .map(async (identity) => (await joinIdentity(identity, table)).participant));
+}
+
+test("initiative, turn groups, tactical state, visibility, setup, and undo stay authoritative", async (t) => {
+  const suffix = crypto.randomUUID();
+  const [dm, player, latePlayer] = await createCombatTable(t, `Combat test ${suffix}`);
+  const initial = await viewerState(dm);
+  assert.equal(initial.response.status, 200);
+  const strictOn = await command(dm, "set-strict-movement", { enabled: true });
+  assert.equal(strictOn.response.status, 200);
+
+  const prematurePause = await command(dm, "configure-encounter", { status: "paused" });
+  assert.equal(prematurePause.response.status, 409);
+  const characterId = initial.body.tokens.find((token) => token.controller.name === "Dan").id;
+  const untrackedCharacterId = initial.body.tokens.find((token) => token.controller.name === "Scott").id;
+  assert.equal((await moveToken(dm, characterId, { x: 2.25, y: 2.5 })).response.status, 200);
+  assert.equal((await moveToken(dm, untrackedCharacterId, { x: 6.5, y: 8.5 })).response.status, 200);
+
+  const monster = await command(dm, "create-token", {
+    name: `Warg ${suffix}`,
+    kind: "monster",
+    size: "large",
+    speed: 40,
+    armorClass: 14,
+    hp: 20,
+    maxHp: 40,
+    artAsset: "/creature-assets/tokens/monsters/shadow-dire-warg-01.png",
+    hidden: true,
+    x: initial.body.grid.width - 0.1,
+    y: initial.body.grid.height - 0.1,
+  });
+  assert.equal(monster.response.status, 200);
+  const monsterId = monster.body.tokenId;
+  const placedMonster = monster.body.state.tokens.find((token) => token.id === monsterId);
+  assert.deepEqual(
+    { size: placedMonster.size, x: placedMonster.x, y: placedMonster.y },
+    { size: "large", x: initial.body.grid.width - 0.86, y: initial.body.grid.height - 0.86 },
+  );
+
+  const secondMonster = await command(dm, "create-token", {
+    name: `Warg ${suffix} 2`,
+    kind: "monster",
+    size: "large",
+    speed: 40,
+    hp: 40,
+    maxHp: 40,
+    artAsset: "/creature-assets/tokens/monsters/shadow-dire-warg-01.png",
+    x: 12,
+    y: 7,
+  });
+  assert.equal(secondMonster.response.status, 200);
+  const secondMonsterId = secondMonster.body.tokenId;
+
+  const inheritedSummon = await command(dm, "create-token", {
+    name: `Imp ${suffix}`,
+    kind: "summon",
+    size: "tiny",
+    speed: 40,
+    artAsset: "/creature-assets/tokens/creatures/imp-01.png",
+    summonerTokenId: untrackedCharacterId,
+    x: 7.5,
+    y: 8.5,
+  });
+  assert.equal(inheritedSummon.response.status, 200);
+  const inheritedSummonId = inheritedSummon.body.tokenId;
+  const inheritedSummonToken = inheritedSummon.body.state.tokens.find((token) => token.id === inheritedSummonId);
+  assert.equal(inheritedSummonToken.controller.name, "Scott");
+  assert.equal(inheritedSummonToken.artAsset, "/creature-assets/display/v1/tokens/creatures/imp-01.webp");
+
+  const summon = await command(dm, "create-token", {
+    name: `Griffon ${suffix}`,
+    kind: "summon",
+    size: "large",
+    speed: 35,
+    armorClass: 12,
+    hp: 12,
+    maxHp: 12,
+    artAsset: "/creature-assets/tokens/monsters/hungry-01.png",
+    summonerTokenId: characterId,
+    x: 3.25,
+    y: 2.5,
+  });
+  assert.equal(summon.response.status, 200);
+  const summonId = summon.body.tokenId;
+  assert.equal(summon.body.state.tokens.find((token) => token.id === summonId).controller.name, "Dan");
+
+  const playerHiddenState = await viewerState(player);
+  assert.equal(playerHiddenState.body.tokens.some((token) => token.id === monsterId), false);
+  const dmHiddenState = await viewerState(dm);
+  assert.equal(dmHiddenState.body.tokens.find((token) => token.id === monsterId).hp, 20);
+  assert.equal(dmHiddenState.body.tokens.find((token) => token.id === monsterId).armorClass, 14);
+
+  let reveal = await command(dm, "update-token", { tokenId: monsterId, hidden: false, size: "huge" });
+  assert.equal(reveal.response.status, 200);
+  let resizedMonster = reveal.body.state.tokens.find((token) => token.id === monsterId);
+  assert.deepEqual(
+    { size: resizedMonster.size, x: resizedMonster.x, y: resizedMonster.y },
+    { size: "huge", x: initial.body.grid.width - 1.29, y: initial.body.grid.height - 1.29 },
+  );
+  const undoResize = await command(dm, "undo");
+  assert.equal(undoResize.response.status, 200);
+  const restoredMonster = undoResize.body.state.tokens.find((token) => token.id === monsterId);
+  assert.deepEqual(
+    { size: restoredMonster.size, x: restoredMonster.x, y: restoredMonster.y, hidden: restoredMonster.hidden },
+    { size: "large", x: initial.body.grid.width - 0.86, y: initial.body.grid.height - 0.86, hidden: true },
+  );
+  reveal = await command(dm, "update-token", { tokenId: monsterId, hidden: false, size: "huge" });
+  resizedMonster = reveal.body.state.tokens.find((token) => token.id === monsterId);
+  assert.equal(resizedMonster.size, "huge");
+  const playerVisibleState = await viewerState(player);
+  const coarseMonster = playerVisibleState.body.tokens.find((token) => token.id === monsterId);
+  assert.equal(coarseMonster.hp, null);
+  assert.equal(coarseMonster.maxHp, null);
+  assert.equal(coarseMonster.armorClass, null);
+  assert.equal(coarseMonster.healthState, "bloodied");
+  const ownedCharacter = playerVisibleState.body.tokens.find((token) => token.id === characterId);
+  const ownedSummon = playerVisibleState.body.tokens.find((token) => token.id === summonId);
+  assert.equal(ownedCharacter.hp, 24);
+  assert.equal(ownedCharacter.armorClass, 18);
+  assert.equal(ownedSummon.armorClass, 12);
+
+  const playerInitiative = await command(player, "set-initiative", { tokenId: characterId, initiative: 99 });
+  assert.equal(playerInitiative.response.status, 200);
+  const monsterInitiative = await command(dm, "set-initiative-group", { tokenIds: [monsterId, secondMonsterId], initiative: 12 });
+  assert.equal(monsterInitiative.response.status, 200);
+  const undoMonsterGroup = await command(dm, "undo");
+  assert.equal(undoMonsterGroup.response.status, 200);
+  assert.equal(undoMonsterGroup.body.actionType, "initiative_group_set");
+  assert.equal(undoMonsterGroup.body.state.tokens.find((token) => token.id === monsterId).initiativeGroupId, null);
+  const redoMonsterGroup = await command(dm, "redo");
+  assert.equal(redoMonsterGroup.response.status, 200);
+  assert.equal(redoMonsterGroup.body.actionType, "initiative_group_set");
+  const start = await command(dm, "start-combat");
+  assert.equal(start.response.status, 200);
+  assert.equal(start.body.state.encounter.currentRound, 1);
+  for (const status of ["paused", "active"]) {
+    const configure = await command(dm, "configure-encounter", { status });
+    assert.equal(configure.response.status, 200);
+    assert.equal(configure.body.state.encounter.status, status);
+    assert.equal(configure.body.state.encounter.currentRound, 1);
+  }
+  const activeHero = start.body.state.tokens.find((token) => token.id === characterId);
+  const activeSummon = start.body.state.tokens.find((token) => token.id === summonId);
+  const groupedMonster = start.body.state.tokens.find((token) => token.id === monsterId);
+  const groupedMonsterPeer = start.body.state.tokens.find((token) => token.id === secondMonsterId);
+  assert.equal(activeHero.initiativeOrder, activeSummon.initiativeOrder);
+  assert.equal(activeHero.initiativeOrder, start.body.state.encounter.activeInitiativeOrder);
+  assert.equal(groupedMonster.initiativeOrder, groupedMonsterPeer.initiativeOrder);
+
+  const splitMonster = await command(dm, "set-initiative", { tokenId: secondMonsterId, initiative: 13 });
+  assert.equal(splitMonster.response.status, 200);
+  const splitMonsterA = splitMonster.body.state.tokens.find((token) => token.id === monsterId);
+  const splitMonsterB = splitMonster.body.state.tokens.find((token) => token.id === secondMonsterId);
+  assert.notEqual(splitMonsterA.initiativeOrder, splitMonsterB.initiativeOrder);
+  assert.equal(
+    splitMonster.body.state.tokens.find((token) => token.id === characterId).initiativeOrder,
+    splitMonster.body.state.encounter.activeInitiativeOrder,
+  );
+  const regroupDuringCombat = await command(dm, "set-initiative-group", { tokenIds: [monsterId, secondMonsterId], initiative: 12 });
+  assert.equal(regroupDuringCombat.response.status, 200);
+  assert.equal(
+    regroupDuringCombat.body.state.tokens.find((token) => token.id === monsterId).initiativeOrder,
+    regroupDuringCombat.body.state.tokens.find((token) => token.id === secondMonsterId).initiativeOrder,
+  );
+  assert.equal(
+    regroupDuringCombat.body.state.tokens.find((token) => token.id === characterId).initiativeOrder,
+    regroupDuringCombat.body.state.encounter.activeInitiativeOrder,
+  );
+
+  const untrackedMove = await moveToken(latePlayer, untrackedCharacterId, { x: 7.35, y: 8.15 });
+  assert.equal(untrackedMove.response.status, 200);
+  assert.deepEqual(
+    (({ x, y }) => ({ x, y }))(
+      untrackedMove.body.state.tokens.find((token) => token.id === untrackedCharacterId),
+    ),
+    { x: 7.35, y: 8.15 },
+  );
+
+  const inheritedSummonMove = await moveToken(latePlayer, inheritedSummonId, { x: 8.1, y: 8.2 });
+  assert.equal(inheritedSummonMove.response.status, 200, JSON.stringify(inheritedSummonMove.body));
+  assert.equal(
+    inheritedSummonMove.body.state.tokens.find((token) => token.id === inheritedSummonId).controller.name,
+    "Scott",
+  );
+
+  const unauthorizedMonsterMove = await moveToken(player, monsterId, { x: 7.5, y: 7.5 });
+  assert.equal(unauthorizedMonsterMove.response.status, 403);
+
+  const strictOffDuringCombat = await command(dm, "set-strict-movement", { enabled: false });
+  assert.equal(strictOffDuringCombat.response.status, 200);
+  assert.notEqual(
+    strictOffDuringCombat.body.state.tokens.find((token) => token.id === monsterId).initiativeOrder,
+    strictOffDuringCombat.body.state.encounter.activeInitiativeOrder,
+  );
+  const openNonActiveMove = await moveToken(player, monsterId, { x: 9.5, y: 7.5 });
+  assert.equal(openNonActiveMove.response.status, 200, JSON.stringify(openNonActiveMove.body));
+  const strictBackOnDuringCombat = await command(dm, "set-strict-movement", { enabled: true });
+  assert.equal(strictBackOnDuringCombat.response.status, 200);
+
+  const move = await moveToken(player, characterId, { x: 4.25, y: 3.5 });
+  assert.equal(move.response.status, 200);
+  assert.equal(move.body.distance, 10);
+  assert.equal(move.body.movementUsed, 10);
+
+  const overBudgetMove = await moveToken(player, characterId, { x: 10.25, y: 3.5 });
+  assert.equal(overBudgetMove.response.status, 200);
+  assert.equal(overBudgetMove.body.distance, 40);
+  assert.equal(overBudgetMove.body.movementUsed, 40);
+  assert.equal(overBudgetMove.body.overBudget, true);
+  assert.deepEqual(overBudgetMove.body.state.tokens.find((token) => token.id === characterId).movementOrigin, { x: 2.25, y: 2.5 });
+
+  const revisedMove = await moveToken(player, characterId, { x: 5.25, y: 3.5 });
+  assert.equal(revisedMove.response.status, 200);
+  assert.equal(revisedMove.body.distance, 15);
+  assert.equal(revisedMove.body.movementUsed, 15);
+  assert.equal(revisedMove.body.overBudget, false);
+  const afterOverBudgetMove = await viewerState(player);
+  assert.deepEqual(
+    (({ x, y, movementUsed, movementOrigin }) => ({ x, y, movementUsed, movementOrigin }))(
+      afterOverBudgetMove.body.tokens.find((token) => token.id === characterId),
+    ),
+    { x: 5.25, y: 3.5, movementUsed: 15, movementOrigin: { x: 2.25, y: 2.5 } },
+  );
+
+  const dmOverrideMove = await moveToken(dm, monsterId, { x: 0.4, y: 7.7 });
+  assert.equal(dmOverrideMove.response.status, 200);
+  assert.ok(dmOverrideMove.body.distance > 40);
+
+  const concentration = await command(player, "add-effect", {
+    tokenId: characterId,
+    name: "Bless",
+    effectType: "concentration",
+    durationRounds: 1,
+  });
+  assert.equal(concentration.response.status, 200);
+  const damage = await command(player, "apply-hp", { tokenId: characterId, delta: -5 });
+  assert.equal(damage.response.status, 200);
+  assert.equal(damage.body.concentrationCheckRequired, true);
+
+  const summonEnd = await command(player, "end-turn", { tokenId: summonId });
+  assert.equal(summonEnd.response.status, 200);
+  assert.equal(summonEnd.body.advanced, true);
+  assert.notEqual(summonEnd.body.state.encounter.activeInitiativeOrder, activeHero.initiativeOrder);
+
+  const correction = await command(dm, "correct-turn", {
+    round: 2,
+    activeOrder: activeHero.initiativeOrder,
+  });
+  assert.equal(correction.response.status, 200);
+  assert.equal(correction.body.state.encounter.currentRound, 2);
+  assert.equal(correction.body.state.tokens.find((token) => token.id === characterId).movementUsed, 0);
+  assert.equal(correction.body.state.tokens.find((token) => token.id === characterId).movementOrigin, null);
+  assert.equal(
+    correction.body.state.tokens.find((token) => token.id === characterId).effects[0].due,
+    true,
+  );
+
+  const forbiddenSpotlight = await command(player, "add-annotation", {
+    annotationType: "spotlight",
+    x: 5,
+    y: 5,
+  });
+  assert.equal(forbiddenSpotlight.response.status, 403);
+  const drawing = await command(player, "add-annotation", {
+    annotationType: "drawing",
+    x: 1,
+    y: 1,
+    x2: 2,
+    y2: 2,
+  });
+  assert.equal(drawing.response.status, 200);
+  assert.ok(drawing.body.state.annotations.some((annotation) => annotation.id === drawing.body.annotationId));
+  assert.ok(drawing.body.state.undo.available > 0);
+  const undo = await command(player, "undo");
+  assert.equal(undo.response.status, 200);
+  assert.equal(undo.body.actionType, "annotation_added");
+  assert.equal(undo.body.state.annotations.some((annotation) => annotation.id === drawing.body.annotationId), false);
+
+  const erasableDrawing = await command(player, "add-annotation", {
+    annotationType: "drawing",
+    x: 2,
+    y: 2,
+    x2: 4,
+    y2: 3,
+  });
+  assert.equal(erasableDrawing.response.status, 200);
+  const eraseOwnDrawing = await command(player, "remove-annotation", {
+    annotationId: erasableDrawing.body.annotationId,
+  });
+  assert.equal(eraseOwnDrawing.response.status, 200);
+  assert.equal(eraseOwnDrawing.body.state.annotations.some((annotation) => annotation.id === erasableDrawing.body.annotationId), false);
+  const undoErase = await command(player, "undo");
+  assert.equal(undoErase.response.status, 200);
+  assert.equal(undoErase.body.actionType, "annotation_removed");
+  assert.equal(undoErase.body.state.annotations.some((annotation) => annotation.id === erasableDrawing.body.annotationId), true);
+
+  const dmDrawing = await command(dm, "add-annotation", {
+    annotationType: "drawing",
+    x: 5,
+    y: 2,
+    x2: 6,
+    y2: 4,
+  });
+  assert.equal(dmDrawing.response.status, 200);
+  const forbiddenErase = await command(player, "remove-annotation", {
+    annotationId: dmDrawing.body.annotationId,
+  });
+  assert.equal(forbiddenErase.response.status, 403);
+  const dmErase = await command(dm, "remove-annotation", {
+    annotationId: dmDrawing.body.annotationId,
+  });
+  assert.equal(dmErase.response.status, 200);
+
+  const resetSetup = await command(dm, "configure-encounter", {
+    status: "setup",
+  });
+  assert.equal(resetSetup.response.status, 200);
+  assert.equal(resetSetup.body.state.encounter.currentRound, 0);
+  assert.equal(resetSetup.body.state.encounter.activeInitiativeOrder, null);
+  assert.ok(resetSetup.body.state.tokens.every((token) => token.initiativeOrder === null));
 });
 
 test("eight joined clients converge on one collaboration update", async () => {
@@ -1040,13 +948,9 @@ test("eight joined clients converge on one collaboration update", async () => {
     const baselines = await Promise.all(clients.map((client) => viewerState(client)));
     const started = performance.now();
     const observations = clients.map((client, index) => waitForPolledState(
-      baselines[index].body.encounter.version,
+      client, baselines[index].body.encounter.version,
       (state) => state.annotations.some((annotation) => annotation.label === suffix),
       5_000,
-      {
-        "x-participant-id": client.id,
-        "x-session-secret": client.sessionSecret,
-      },
     ));
     const ping = await command(dm, "add-annotation", {
       annotationType: "ping",
@@ -1068,11 +972,7 @@ test("eight joined clients converge on one collaboration update", async () => {
       let since = ping.body.state.encounter.version;
       while (performance.now() - budgetStarted < budgetWindowMs) {
         const response = await fetch(`${endpoint("events")}?since=${since}`, {
-          headers: {
-            accept: "application/json",
-            "x-participant-id": client.id,
-            "x-session-secret": client.sessionSecret,
-          },
+          headers: { accept: "application/json", ...sessionHeaders(client) },
         });
         assert.ok([200, 204].includes(response.status));
         if (response.status === 200) {
@@ -1126,9 +1026,7 @@ test("Spell Cone geometry and DM-only visibility survive live sync and history",
     const rotatedCone = findCone(rotate.body.state, tokenId);
     assert.deepEqual(rotatedCone.spellCone, spellCone);
     assert.deepEqual([rotatedCone.x, rotatedCone.y], [initial.x, initial.y]);
-    const moved = await request("move", {
-      method: "POST", body: participantBody(dm, tokenId, { x: 5, y: 5 }),
-    });
+    const moved = await moveToken(dm, tokenId, { x: 5, y: 5 });
     assert.equal(moved.response.status, 200);
     assert.equal(moved.body.movementUsed, 0);
     assert.deepEqual(findCone(moved.body.state, tokenId).spellCone, spellCone);
@@ -1156,9 +1054,7 @@ test("Spell Cone geometry and DM-only visibility survive live sync and history",
     assert.equal((await command(player, "update-token", { tokenId, spellCone })).response.status, 403);
     assert.equal((await command(player, "update-token", { tokenId, spellConeDirection: 90 })).response.status, 403);
     await command(dm, "set-strict-movement", { enabled: false });
-    assert.equal((await request("move", {
-      method: "POST", body: participantBody(player, tokenId, { x: 6, y: 6 }),
-    })).response.status, 403);
+    assert.equal((await moveToken(player, tokenId, { x: 6, y: 6 })).response.status, 403);
 
     assert.equal((await command(dm, "undo")).response.status, 200);
     assert.equal(findCone((await viewerState(player)).body, tokenId), undefined);
@@ -1184,9 +1080,7 @@ test("Spell Cone geometry and DM-only visibility survive live sync and history",
     assert.equal((await command(player, "update-token", { tokenId: playerConeId, hidden: true })).response.status, 403);
     assert.equal((await command(dm, "update-token", { tokenId: playerConeId, hidden: true })).response.status, 200);
     assert.equal(findCone((await viewerState(player)).body, playerConeId), undefined);
-    assert.equal((await request("move", {
-      method: "POST", body: participantBody(player, playerConeId, { x: 6, y: 6 }),
-    })).response.status, 404);
+    assert.equal((await moveToken(player, playerConeId, { x: 6, y: 6 })).response.status, 404);
 
     const summoned = await command(player, "create-token", {
       name: "Dismissal test summon", kind: "summon", size: "medium", speed: 30,

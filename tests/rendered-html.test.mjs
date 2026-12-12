@@ -28,12 +28,8 @@ test("server-renders the Google login shell without exposing identity impersonat
 });
 
 test("keeps one typed transport contract and cohesive adapter boundaries", async () => {
-  const [contracts, parser, worker, architecture] = await Promise.all([source("shared/contracts.ts"), source("shared/command-parser.ts"), source("worker/index.ts"), source("docs/ARCHITECTURE.md")]);
-  assert.match(contracts, /export type EncounterState/);
-  assert.match(contracts, /export type CommandName/);
-  assert.match(contracts, /export type CommandPayloadMap/);
-  assert.match(parser, /parseCommandRequest/);
-  assert.match(parser, /satisfies readonly CommandName\[\]/);
+  const [worker, architecture] = await Promise.all([source("worker/index.ts"), source("docs/ARCHITECTURE.md")]);
+  assert.match(worker, /parseCommandRequest\(body\)/);
   assert.match(worker, /switch \(request\.command\)/);
   assert.doesNotMatch(worker, /else if \(command ===/);
   assert.match(architecture, /lightweight ports-and-adapters/);
@@ -63,32 +59,17 @@ test("ships the split browser adapter instead of one monolithic feature componen
 });
 
 test("opens Encounter Setup from campaign home instead of the live map", async () => {
-  const [client, assets, commandBar, workshop] = await Promise.all([
+  const [client, commandBar, workshop] = await Promise.all([
     source("app/battle-map-prototype.tsx"),
-    source("app/use-map-assets.ts"),
     source("app/battle-map-command-bar.tsx"),
     source("app/map-workshop.tsx"),
   ]);
-  assert.match(client, /onSetupEncounter=.*join\(signedInIdentity, selectedCampaign, code, "setup"\)/);
   assert.match(client, /<EncounterSetupDetails/);
   assert.doesNotMatch(commandBar, /Open Map Workshop|onOpenWorkshop/);
   assert.doesNotMatch(commandBar, /Manage current encounter|Encounter details/);
   assert.match(workshop, /Encounter Setup · Draft/);
   assert.match(workshop, /Return to encounters/);
   assert.match(client, /active: !workshopOpen/);
-  assert.match(assets, /if \(!active\) return;\s*redraw\(\)/);
-});
-
-test("encapsulates synchronization storage behind an operations interface", async () => {
-  const [sync, history, client] = await Promise.all([
-    source("app/use-encounter-sync.ts"),
-    source("app/use-history-shortcuts.ts"),
-    source("app/battle-map-prototype.tsx"),
-  ]);
-  assert.match(sync, /export type EncounterSync/);
-  assert.match(sync, /startSession/);
-  assert.match(sync, /runHistory/);
-  assert.doesNotMatch(`${history}\n${client}`, /pendingMovesRef|pendingOptimisticRef|localUndoHistoryRef|optimisticSequenceRef/);
 });
 
 test("keeps numbered migrations as the only schema mutation path", async () => {

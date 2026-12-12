@@ -15,7 +15,7 @@ const environment = {
 
 try {
   await run(["run", "build"]);
-  await run(["run", "db:bootstrap"]);
+  // npm run dev applies migrations through predev using the temporary directory.
   await serve();
 } finally {
   await rm(persistenceDirectory, { force: true, recursive: true });

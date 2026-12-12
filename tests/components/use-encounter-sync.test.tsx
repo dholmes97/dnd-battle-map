@@ -1,95 +1,15 @@
+import { createEncounter, createToken, participant } from "../fixtures/encounter";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BattleMapHttpError, battleMapApi } from "@/app/battle-map-api";
 import { useEncounterSync } from "@/app/use-encounter-sync";
-import type { EncounterState, ParticipantSession, SharedToken } from "@/shared/contracts";
+import type { EncounterState, SharedToken } from "@/shared/contracts";
 
-const participant: ParticipantSession = {
-  id: "participant-1",
-  name: "Dan",
-  role: "player",
-  sessionSecret: "session-secret",
-};
-const token: SharedToken = {
-  id: "token-1",
-  name: "Dar'eleth",
-  artAsset: null,
-  kind: "character",
-  size: "medium",
-  speed: 30,
-  flySpeed: null,
-  swimSpeed: null,
-  climbSpeed: null,
-  burrowSpeed: null,
-  armorClass: 18,
-  hp: 30,
-  maxHp: 30,
-  temporaryHp: 0,
-  healthState: "unharmed",
-  hidden: false,
-  summonerTokenId: null,
-  initiative: 15,
-  initiativeGroupId: null,
-  initiativeOrder: 0,
-  turnComplete: false,
-  x: 2,
-  y: 2,
-  altitude: 0,
-  movementUsed: 0,
-  movementOrigin: null,
-  effects: [],
-  controller: { name: "Dan" },
-  controlledByViewer: true,
-};
+const token = createToken({ armorClass: 18, hp: 30, maxHp: 30, x: 2, y: 2 });
+const state = createEncounter(participant, [token], { version: 7, currentRound: 7, updatedAt: 7 });
 
-const state: EncounterState = {
-  encounter: {
-    code: "TEST",
-    name: "Test encounter",
-    dmBriefing: null,
-    version: 7,
-    status: "active",
-    mapPackage: null,
-    mapDraft: null,
-    draftUpdatedAt: null,
-    currentRound: 7,
-    activeInitiativeOrder: 0,
-    strictMovement: false,
-    fogVisibility: { mode: "off", polygons: [] },
-    updatedAt: 7,
-  },
-  grid: { width: 24, height: 16, feetPerCell: 5 },
-  viewer: { id: participant.id, role: participant.role },
-  combatActions: [],
-  combatRolls: [],
-  damageProposals: [],
-  undo: { available: 0, redoAvailable: 0, lastAction: null, nextRedoAction: null },
-  tokens: [token],
-  annotations: [],
-  chatMessages: [],
-  handouts: [],
-  mapImages: [],
-  availableArt: [],
-};
-
-function encounterState(overrides: {
-  version?: number;
-  status?: EncounterState["encounter"]["status"];
-  strictMovement?: boolean;
-  currentRound?: number;
-  tokens?: SharedToken[];
-} = {}): EncounterState {
-  return {
-    ...state,
-    encounter: {
-      ...state.encounter,
-      version: overrides.version ?? state.encounter.version,
-      status: overrides.status ?? state.encounter.status,
-      strictMovement: overrides.strictMovement ?? state.encounter.strictMovement,
-      currentRound: overrides.currentRound ?? state.encounter.currentRound,
-    },
-    tokens: overrides.tokens ?? state.tokens,
-  };
+function encounterState({ tokens = state.tokens, ...encounter }: Partial<EncounterState["encounter"]> & { tokens?: SharedToken[] } = {}) {
+  return { ...state, encounter: { ...state.encounter, ...encounter }, tokens };
 }
 
 function deferred<T>() {
@@ -111,6 +31,25 @@ function renderHiddenSync(setError = vi.fn(), setNotice = vi.fn(), initialState 
   const rendered = renderHook(() => useEncounterSync({ setError, setNotice }));
   act(() => rendered.result.current.startSession(participant, initialState));
   return { ...rendered, setError, setNotice };
+}
+
+function pauseAndEnableStrictMovement(result: ReturnType<typeof renderHiddenSync>["result"]) {
+  let first!: ReturnType<typeof result.current.runOptimisticCommand>;
+  let second!: ReturnType<typeof result.current.runOptimisticCommand>;
+  act(() => {
+    first = result.current.runOptimisticCommand(
+      "configure-encounter", { status: "paused" },
+      (current) => ({ ...current, encounter: { ...current.encounter, status: "paused" } }),
+      undefined, undefined, false,
+    );
+    second = result.current.runOptimisticCommand(
+      "set-strict-movement", { enabled: true },
+      (current) => ({ ...current, encounter: { ...current.encounter, strictMovement: true } }),
+      undefined, undefined, false,
+    );
+  });
+  expect(result.current.state?.encounter).toMatchObject({ status: "paused", strictMovement: true });
+  return [first, second];
 }
 
 afterEach(() => {
@@ -184,60 +123,27 @@ describe("useEncounterSync live lifecycle", () => {
     expect(requested.slice(hiddenRequestCount).some((url) => url.includes("/state"))).toBe(true);
   });
 
-  it("ends an invalid local session instead of retrying unauthorized live updates forever", async () => {
+  it.each(["state", "events", "heartbeat"])("ends an unauthorized session on %s", async (route) => {
     const onSessionInvalid = vi.fn();
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes("/state")) return Response.json(state);
-      if (url.includes("/heartbeat")) return Response.json({ present: true });
-      return Response.json({ error: "Participant session is invalid." }, { status: 401 });
+      if (url.includes(`/${route}`)) return jsonResponse({ error: "Participant session is invalid." }, 401);
+      if (url.includes("/state")) return jsonResponse(state);
+      return url.includes("/heartbeat") ? jsonResponse({ present: true }) : new Response(null, { status: 204 });
     }));
-
-    const { result } = renderHook(() => useEncounterSync({
-      setError: vi.fn(),
-      setNotice: vi.fn(),
-      onSessionInvalid,
-    }));
+    const { result } = renderHook(() => useEncounterSync({ setError: vi.fn(), setNotice: vi.fn(), onSessionInvalid }));
     act(() => result.current.startSession(participant, state));
-
     await waitFor(() => expect(onSessionInvalid).toHaveBeenCalledTimes(1));
     expect(result.current.participant).toBeNull();
     expect(result.current.state).toBeNull();
   });
 
-  it("ends an invalid local session when its state refresh is unauthorized", async () => {
-    const onSessionInvalid = vi.fn();
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).includes("/state")
-      ? Response.json({ error: "Participant session is invalid." }, { status: 401 })
-      : Response.json({ present: true })));
-
-    const { result } = renderHook(() => useEncounterSync({
-      setError: vi.fn(),
-      setNotice: vi.fn(),
-      onSessionInvalid,
-    }));
-    act(() => result.current.startSession(participant, state));
-
-    await waitFor(() => expect(onSessionInvalid).toHaveBeenCalledTimes(1));
-    expect(result.current.participant).toBeNull();
-  });
-
-  it("ends an invalid local session when its heartbeat is unauthorized", async () => {
-    const stateRefresh = deferred<Response>();
-    const onSessionInvalid = vi.fn();
-    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => String(input).includes("/heartbeat")
-      ? Promise.resolve(Response.json({ error: "Participant session is invalid." }, { status: 401 }))
-      : stateRefresh.promise));
-
-    const { result } = renderHook(() => useEncounterSync({
-      setError: vi.fn(),
-      setNotice: vi.fn(),
-      onSessionInvalid,
-    }));
-    act(() => result.current.startSession(participant, state));
-
-    await waitFor(() => expect(onSessionInvalid).toHaveBeenCalledTimes(1));
-    expect(result.current.participant).toBeNull();
+  it.each([null, { encounter: {} }])("rejects invalid command state %j and keeps the map", async (invalid) => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ state: invalid })));
+    const { result } = renderHiddenSync();
+    await expect(result.current.sendCommand("set-strict-movement", { enabled: true }))
+      .rejects.toThrow(/invalid encounter state/i);
+    expect(result.current.state).toEqual(state);
   });
 });
 
@@ -305,21 +211,7 @@ describe("useEncounterSync optimistic interleavings", () => {
       String(input).endsWith("/command") ? commands[commandIndex++].promise : recovery.promise));
     const { result } = renderHiddenSync();
 
-    let first!: ReturnType<typeof result.current.runOptimisticCommand>;
-    let second!: ReturnType<typeof result.current.runOptimisticCommand>;
-    act(() => {
-      first = result.current.runOptimisticCommand(
-        "configure-encounter", { status: "paused" },
-        (current) => ({ ...current, encounter: { ...current.encounter, status: "paused" } }),
-        undefined, undefined, false,
-      );
-      second = result.current.runOptimisticCommand(
-        "set-strict-movement", { enabled: true },
-        (current) => ({ ...current, encounter: { ...current.encounter, strictMovement: true } }),
-        undefined, undefined, false,
-      );
-    });
-    expect(result.current.state?.encounter).toMatchObject({ status: "paused", strictMovement: true });
+    const [first, second] = pauseAndEnableStrictMovement(result);
 
     commands[0].reject(new Error("Pause rejected."));
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
@@ -568,21 +460,7 @@ describe("useEncounterSync optimistic interleavings", () => {
     vi.stubGlobal("fetch", fetchMock);
     const { result } = renderHiddenSync();
 
-    let first!: ReturnType<typeof result.current.runOptimisticCommand>;
-    let second!: ReturnType<typeof result.current.runOptimisticCommand>;
-    act(() => {
-      first = result.current.runOptimisticCommand(
-        "configure-encounter", { status: "paused" },
-        (current) => ({ ...current, encounter: { ...current.encounter, status: "paused" } }),
-        undefined, undefined, false,
-      );
-      second = result.current.runOptimisticCommand(
-        "set-strict-movement", { enabled: true },
-        (current) => ({ ...current, encounter: { ...current.encounter, strictMovement: true } }),
-        undefined, undefined, false,
-      );
-    });
-    expect(result.current.state?.encounter).toMatchObject({ status: "paused", strictMovement: true });
+    const [first, second] = pauseAndEnableStrictMovement(result);
 
     await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
     await act(async () => { expect(await Promise.all([first, second])).toEqual([null, null]); });

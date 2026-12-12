@@ -1,28 +1,12 @@
-import { deriveHistoryActionIds, isReversibleHistoryRow } from "../../shared/action-history.ts";
+import { cleanId } from "../../shared/input.ts";
+import { historyStacks } from "../../shared/action-history.ts";
 import { historyConflictMessage } from "../../shared/encounter-domain.ts";
 import type { HistoryDirection, HistoryRepository, HistoryReplayInput } from "../ports/history-repository.ts";
 import type { TokenEffectRepository } from "../ports/token-effect-repository.ts";
 import type { AnnotationFogRepository } from "../ports/annotation-fog-repository.ts";
 import type { InitiativeCombatRepository } from "../ports/initiative-combat-repository.ts";
 import type { TokenRow } from "../types.ts";
-import type { ActionRow } from "../types.ts";
 import { commandError, type CommandContextFor, type CommandOutcome } from "./types.ts";
-
-const REVERSIBLE_ACTION_TYPES = new Set([
-  "token_moved",
-  "hp_changed",
-  "initiative_set",
-  "initiative_group_set",
-  "effect_added",
-  "effect_removed",
-  "annotation_added",
-  "annotation_removed",
-  "annotations_cleared",
-  "token_created",
-  "spell_effect_dismissed",
-  "token_deleted",
-  "token_updated",
-]);
 
 export type HistoryCommandContext<Name extends "undo" | "redo" = "undo" | "redo"> =
   CommandContextFor<Name, {
@@ -152,20 +136,4 @@ function annotations(payload: Record<string, unknown>) {
 
 function isAnnotationAction(actionType: string) {
   return actionType.startsWith("annotation_") || actionType === "annotations_cleared";
-}
-
-function cleanId(value: unknown) {
-  return typeof value === "string" ? value.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64) : "";
-}
-
-function historyStacks(rows: ActionRow[]) {
-  const eligible = rows.filter((row) => isReversibleHistoryRow(row, REVERSIBLE_ACTION_TYPES));
-  const actions = new Map(
-    eligible.filter((row) => REVERSIBLE_ACTION_TYPES.has(row.action_type)).map((row) => [row.id, row]),
-  );
-  const { undoIds, redoIds } = deriveHistoryActionIds([...eligible].reverse(), REVERSIBLE_ACTION_TYPES);
-  return {
-    undo: undoIds.slice(0, 10).map((id) => actions.get(id)!).filter(Boolean),
-    redo: redoIds.slice(0, 10).map((id) => actions.get(id)!).filter(Boolean),
-  };
 }

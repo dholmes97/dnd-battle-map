@@ -1,7 +1,7 @@
+import { jpeg } from "./fixtures/provisioning.mjs";
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
-import { Miniflare } from "miniflare";
+import { withDatabase } from "./fixtures/d1.mjs";
 
 import {
   createD1ScenarioProvisioningRepository,
@@ -10,24 +10,7 @@ import {
 import { createScenarioProvisioningService } from "../worker/scenario-provisioning-service.ts";
 
 test("D1/R2 adapter finalizes a complete scenario atomically and replays safely", async () => {
-  const miniflare = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2026-05-22",
-    d1Databases: ["DB"],
-    r2Buckets: ["MAP_ASSETS"],
-  });
-  try {
-    const db = await miniflare.getD1Database("DB");
-    const bucket = await miniflare.getR2Bucket("MAP_ASSETS");
-    const migrationDirectory = new URL("../drizzle/", import.meta.url);
-    const migrations = (await readdir(migrationDirectory)).filter((name) => /^\d{4}_.+\.sql$/.test(name)).sort();
-    for (const migration of migrations) {
-      const sql = await readFile(new URL(migration, migrationDirectory), "utf8");
-      for (const statement of sql.split("--> statement-breakpoint").map((value) => value.trim()).filter(Boolean)) {
-        await db.prepare(statement).run();
-      }
-    }
+  await withDatabase(async (db, bucket) => {
     let nextId = 0;
     const testNow = Date.now();
     const storage = createR2ScenarioProvisioningStorage(bucket, db);
@@ -110,30 +93,11 @@ test("D1/R2 adapter finalizes a complete scenario atomically and replays safely"
     await assert.rejects(service.finalize(revision.job.id), (error) => error.code === "scenario_changed");
     assert.equal(await scalar(db, "SELECT strict_movement AS value FROM encounters WHERE id = ?", result.scenario.id), 0);
     assert.equal((await service.getJob(revision.job.id)).status, "failed");
-  } finally {
-    await miniflare.dispose();
-  }
+  });
 });
 
 test("concurrent identical staging preserves the winning content-addressed R2 object", async () => {
-  const miniflare = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2026-05-22",
-    d1Databases: ["DB"],
-    r2Buckets: ["MAP_ASSETS"],
-  });
-  try {
-    const db = await miniflare.getD1Database("DB");
-    const bucket = await miniflare.getR2Bucket("MAP_ASSETS");
-    const migrationDirectory = new URL("../drizzle/", import.meta.url);
-    const migrations = (await readdir(migrationDirectory)).filter((name) => /^\d{4}_.+\.sql$/.test(name)).sort();
-    for (const migration of migrations) {
-      const sql = await readFile(new URL(migration, migrationDirectory), "utf8");
-      for (const statement of sql.split("--> statement-breakpoint").map((value) => value.trim()).filter(Boolean)) {
-        await db.prepare(statement).run();
-      }
-    }
+  await withDatabase(async (db, bucket) => {
     let nextId = 0;
     const testNow = Date.now();
     const repository = createD1ScenarioProvisioningRepository(db);
@@ -173,30 +137,11 @@ test("concurrent identical staging preserves the winning content-addressed R2 ob
     assert.notEqual(replacement.r2Key, winner.r2Key);
     assert.equal(await bucket.get(winner.r2Key), null);
     assert.ok(await bucket.get(replacement.r2Key));
-  } finally {
-    await miniflare.dispose();
-  }
+  });
 });
 
 test("a scenario revision changing at the final D1 batch boundary fully rolls back", async () => {
-  const miniflare = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2026-05-22",
-    d1Databases: ["DB"],
-    r2Buckets: ["MAP_ASSETS"],
-  });
-  try {
-    const db = await miniflare.getD1Database("DB");
-    const bucket = await miniflare.getR2Bucket("MAP_ASSETS");
-    const migrationDirectory = new URL("../drizzle/", import.meta.url);
-    const migrations = (await readdir(migrationDirectory)).filter((name) => /^\d{4}_.+\.sql$/.test(name)).sort();
-    for (const migration of migrations) {
-      const sql = await readFile(new URL(migration, migrationDirectory), "utf8");
-      for (const statement of sql.split("--> statement-breakpoint").map((value) => value.trim()).filter(Boolean)) {
-        await db.prepare(statement).run();
-      }
-    }
+  await withDatabase(async (db, bucket) => {
     const target = await db.prepare("SELECT id, code, name, version, strict_movement FROM encounters WHERE code = 'EMBER-KEEP'").first();
     let injectRace = false;
     const racingDb = new Proxy(db, {
@@ -241,9 +186,7 @@ test("a scenario revision changing at the final D1 batch boundary fully rolls ba
     assert.equal(after.name, target.name);
     assert.equal(after.strict_movement, target.strict_movement);
     assert.equal((await service.getJob(created.job.id)).status, "failed");
-  } finally {
-    await miniflare.dispose();
-  }
+  });
 });
 
 function manifest() {
@@ -305,12 +248,6 @@ function revisionManifest(code, name) {
     assumptions: [],
     reviewWarnings: [],
   };
-}
-
-function jpeg(width, height) {
-  const bytes = new Uint8Array(21);
-  bytes.set([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 0xff, width >> 8, width & 0xff, 0x03]);
-  return bytes;
 }
 
 function png(width, height) {

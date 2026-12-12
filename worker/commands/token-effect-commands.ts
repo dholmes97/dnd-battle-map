@@ -1,3 +1,4 @@
+import { cleanId, cleanText } from "../../shared/input.ts";
 import { tokenRadiusCells, type CreatureSize } from "../../shared/creature-library.ts";
 import { transitionHp } from "../../shared/encounter-transitions.ts";
 import { transitionDamageWithTemporaryHp } from "../../shared/combat-rolling.ts";
@@ -5,7 +6,7 @@ import { normalizeAltitude } from "../../shared/token-altitude.ts";
 import { DEFAULT_SPELL_CONE, SPELL_CONE_ART, SPELL_EFFECT_KIND, readSpellCone, spellEffectById } from "../../shared/spell-effects.ts";
 import type { TokenEffectRepository, TokenWrite } from "../ports/token-effect-repository.ts";
 import type { TokenRow } from "../types.ts";
-import { commandError, type CommandContextFor, type CommandOutcome } from "./types.ts";
+import { commandError, success, type CommandContextFor, type CommandOutcome } from "./types.ts";
 
 type TokenEffectCommandName =
   | "create-spell-effect" | "create-token" | "resize-spell-effect" | "update-token"
@@ -118,7 +119,7 @@ export async function resizeSpellEffect(context: TokenEffectCommandContext<"resi
   const x = clamp(token.x, context.encounter.gridWidth, size);
   const y = clamp(token.y, context.encounter.gridHeight, size);
   await context.repository.resizeToken(context.encounter.id, tokenId, size, x, y, context.now);
-  await finish(context, "token_updated", tokenChange(token, { ...token, size, x, y }));
+  await context.services.commit("token_updated", tokenChange(token, { ...token, size, x, y }));
   return success(context, { updated: true });
 }
 
@@ -195,7 +196,7 @@ export async function updateToken(context: TokenEffectCommandContext<"update-tok
     now: context.now,
   };
   await context.repository.updateToken(next);
-  await finish(context, "token_updated", tokenChange(token, {
+  await context.services.commit("token_updated", tokenChange(token, {
     ...token,
     name: next.name,
     size: next.size,
@@ -246,7 +247,7 @@ export async function applyHp(context: TokenEffectCommandContext<"apply-hp">): P
   const concentrationCheckRequired = delta < 0 &&
     await context.repository.hasConcentration(context.encounter.id, tokenId);
   await context.repository.updateHp(context.encounter.id, tokenId, hp, temporaryHp, context.now);
-  await finish(context, "hp_changed", {
+  await context.services.commit("hp_changed", {
     tokenId, from, to: hp, fromTemporaryHp, toTemporaryHp: temporaryHp, concentrationCheckRequired,
   });
   return success(context, { updated: true, concentrationCheckRequired });
@@ -264,7 +265,7 @@ export async function setTemporaryHp(context: TokenEffectCommandContext<"set-tem
   }
   const hp = token.hp ?? token.max_hp;
   await context.repository.updateHp(context.encounter.id, tokenId, hp, temporaryHp, context.now);
-  await finish(context, "hp_changed", {
+  await context.services.commit("hp_changed", {
     tokenId, from: hp, to: hp, fromTemporaryHp: token.temporary_hp ?? 0, toTemporaryHp: temporaryHp,
   });
   return success(context, { updated: true });
@@ -304,7 +305,7 @@ export async function addEffect(context: TokenEffectCommandContext<"add-effect">
   })) {
     return commandError("This token or scenario has reached its effect limit. Remove an old effect before adding another.", 409);
   }
-  await finish(context, "effect_added", { effectId, tokenId, effect });
+  await context.services.commit("effect_added", { effectId, tokenId, effect });
   return success(context, { added: true, effectId });
 }
 
@@ -314,7 +315,7 @@ export async function removeEffect(context: TokenEffectCommandContext<"remove-ef
   if (!effect) return commandError("Effect not found.", 404);
   if (!await context.canControl(effect.token)) return commandError("You cannot remove this effect.", 403);
   await context.repository.removeEffect(context.encounter.id, effectId);
-  await finish(context, "effect_removed", {
+  await context.services.commit("effect_removed", {
     effectId,
     tokenId: effect.token_id,
     effect: {
@@ -344,8 +345,7 @@ export async function deleteToken(context: TokenEffectCommandContext<"delete-tok
     effects: await context.repository.listTokenEffects(context.encounter.id, tokenId),
   } : null;
   await context.repository.deleteToken(context.encounter.id, tokenId);
-  await finish(
-    context,
+  await context.services.commit(
     token.kind === SPELL_EFFECT_KIND ? "spell_effect_dismissed" : "token_deleted",
     token.kind === SPELL_EFFECT_KIND ? { tokenId, token: tokenSnapshot(token) }
       : summonSnapshot ? { tokenId, token: summonSnapshot } : { tokenId },
@@ -393,7 +393,7 @@ async function createTokenEntity(
   })) {
     return commandError("This scenario has reached its token limit. Remove a token before placing another.", 409);
   }
-  await finish(context, "token_created", {
+  await context.services.commit("token_created", {
     tokenId,
     token: {
       tokenId, name: token.name, kind: token.kind, size: token.size, x: token.x, y: token.y,
@@ -439,20 +439,4 @@ function clamp(value: unknown, limit: number, size: CreatureSize) {
 function secondarySpeed(value: unknown) {
   const speed = Math.trunc(Number(value));
   return Number.isFinite(speed) && speed > 0 ? Math.min(240, speed) : null;
-}
-
-function cleanText(value: unknown, max: number) {
-  return typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, max) : "";
-}
-
-function cleanId(value: unknown) {
-  return typeof value === "string" ? value.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64) : "";
-}
-
-async function finish(context: TokenEffectCommandContext, type: string, payload: Record<string, unknown>) {
-  await context.services.commit(type, payload);
-}
-
-async function success(context: TokenEffectCommandContext, payload: Record<string, unknown>): Promise<CommandOutcome> {
-  return { payload: { ...payload, state: await context.services.loadState() } };
 }

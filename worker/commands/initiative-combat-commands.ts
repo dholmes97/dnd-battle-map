@@ -1,7 +1,10 @@
-import { nextInitiativeTurn, orderedInitiativeGroups } from "../../shared/initiative-domain.ts";
-import type { InitiativeCombatRepository } from "../ports/initiative-combat-repository.ts";
+import { cleanId } from "../../shared/input.ts";
+import { MAX_INITIATIVE_GROUP_TOKENS } from "../../shared/resource-limits.ts";
+import { nextInitiativeTurn } from "../../shared/initiative-domain.ts";
+import { initiativeOrder } from "../initiative-order.ts";
+import type { InitiativeCombatRepository, InitiativeToken } from "../ports/initiative-combat-repository.ts";
 import type { TokenRow } from "../types.ts";
-import { commandError, requireDm, type CommandContextFor, type CommandOutcome } from "./types.ts";
+import { commandError, success, requireDm, type CommandContextFor, type CommandOutcome } from "./types.ts";
 
 type InitiativeCombatCommandName =
   | "set-initiative" | "set-initiative-group" | "start-combat"
@@ -25,14 +28,15 @@ export async function setInitiative(context: InitiativeCombatCommandContext<"set
   }
   if (initiative === null) return commandError("Initiative must be a whole number from 0 to 99.", 400);
   const active = await activeLeaders(context);
-  const initiativeTokens = await context.repository.listInitiativeTokens(context.encounter.id);
+  const initiativeTokens = context.encounter.status === "active"
+    ? await context.repository.listInitiativeTokens(context.encounter.id) : [];
   await context.repository.setInitiative(context.encounter.id, tokenId, initiative, context.now);
   await rebuildOrders(context, active, initiativeTokens.map((candidate) =>
     candidate.id === tokenId
       ? { ...candidate, initiative, initiative_group_id: null }
       : candidate
   ));
-  await finish(context, "initiative_set", {
+  await context.services.commit("initiative_set", {
     tokenId,
     from: token.initiative,
     fromGroupId: token.initiative_group_id,
@@ -48,7 +52,7 @@ export async function setInitiativeGroup(context: InitiativeCombatCommandContext
   if (initiative === null) return commandError("Initiative must be a whole number from 0 to 99.", 400);
   const tokenIds = [...new Set(
     context.payload.tokenIds.map(cleanId).filter(Boolean),
-  )].slice(0, 100);
+  )].slice(0, MAX_INITIATIVE_GROUP_TOKENS);
   if (tokenIds.length < 2) {
     return commandError("Choose at least two creatures for a shared initiative group.", 400);
   }
@@ -71,7 +75,7 @@ export async function setInitiativeGroup(context: InitiativeCombatCommandContext
       ? { ...candidate, initiative, initiative_group_id: groupId }
       : candidate
   ));
-  await finish(context, "initiative_group_set", {
+  await context.services.commit("initiative_group_set", {
     groupId,
     to: initiative,
     members: tokens.map((token) => ({
@@ -86,11 +90,11 @@ export async function setInitiativeGroup(context: InitiativeCombatCommandContext
 export async function startCombat(context: InitiativeCombatCommandContext<"start-combat">): Promise<CommandOutcome> {
   const denied = requireDm(context);
   if (denied) return denied;
-  const groups = orderedGroups(await context.repository.listInitiativeTokens(context.encounter.id));
+  const { groups } = initiativeOrder(await context.repository.listInitiativeTokens(context.encounter.id));
   if (!groups.length) return commandError("Enter at least one initiative before starting combat.", 409);
   if (context.encounter.status !== "setup") await context.cancelPendingDamageProposals();
   await context.repository.startCombat(context.encounter.id, groups, context.now);
-  await finish(context, "combat_started", {
+  await context.services.commit("combat_started", {
     groups: groups.map((tokenIds, order) => ({ tokenIds, order })),
   });
   return success(context, { started: true });
@@ -119,7 +123,7 @@ export async function advanceTurn<Name extends "end-turn" | "advance-turn">(
     context.now,
   );
   const transition = await nextTurn(context);
-  await finish(context, "initiative_advanced", {
+  await context.services.commit("initiative_advanced", {
     tokenId: tokenId || null,
     ...transition,
     forced,
@@ -136,7 +140,7 @@ export async function correctTurn(context: InitiativeCombatCommandContext<"corre
     return commandError("Initiative position not found.", 404);
   }
   await context.repository.correctTurn(context.encounter.id, round, activeOrder, context.now);
-  await finish(context, "initiative_corrected", { round, activeOrder });
+  await context.services.commit("initiative_corrected", { round, activeOrder });
   return success(context, { corrected: true });
 }
 
@@ -149,15 +153,10 @@ async function activeLeaders(context: InitiativeCombatCommandContext) {
 async function rebuildOrders(
   context: InitiativeCombatCommandContext,
   activeLeaderIds: string[],
-  tokens = [] as Awaited<ReturnType<InitiativeCombatRepository["listInitiativeTokens"]>>,
+  tokens: InitiativeToken[],
 ) {
   if (context.encounter.status !== "active") return;
-  const groups = orderedGroups(tokens.length
-    ? tokens
-    : await context.repository.listInitiativeTokens(context.encounter.id));
-  const activeOrder = Math.max(0, groups.findIndex((members) =>
-    members.some((id) => activeLeaderIds.includes(id))
-  ));
+  const { groups, activeOrder } = initiativeOrder(tokens, activeLeaderIds);
   await context.repository.rebuildOrders(context.encounter.id, groups, activeOrder, context.now);
 }
 
@@ -181,40 +180,7 @@ async function nextTurn(context: InitiativeCombatCommandContext) {
   return transition;
 }
 
-function orderedGroups(tokens: Awaited<ReturnType<InitiativeCombatRepository["listInitiativeTokens"]>>) {
-  return orderedInitiativeGroups(tokens.map((token) => ({
-    id: token.id,
-    name: token.name,
-    initiative: token.initiative,
-    initiativeGroupId: token.initiative_group_id,
-    summonerTokenId: token.summoner_token_id,
-    kind: "monster",
-    artAsset: null,
-    initiativeOrder: null,
-    controlledByViewer: false,
-  }))).map((members) => members.map((member) => member.id));
-}
-
-function cleanId(value: unknown) {
-  return typeof value === "string" ? value.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64) : "";
-}
-
 function wholeInitiative(value: unknown) {
   const initiative = Math.trunc(Number(value));
   return Number.isInteger(initiative) && initiative >= 0 && initiative <= 99 ? initiative : null;
-}
-
-async function finish(
-  context: InitiativeCombatCommandContext,
-  type: string,
-  payload: Record<string, unknown>,
-) {
-  await context.services.commit(type, payload);
-}
-
-async function success(
-  context: InitiativeCombatCommandContext,
-  payload: Record<string, unknown>,
-): Promise<CommandOutcome> {
-  return { payload: { ...payload, state: await context.services.loadState() } };
 }

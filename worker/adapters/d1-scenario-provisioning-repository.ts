@@ -1,6 +1,7 @@
 import { provisioningMembership } from "./d1-provisioning-access.ts";
 import { HANDOUT_MAX_PER_SCENARIO } from "../../shared/handout-domain.ts";
-import { scenarioCodeFromName } from "../../shared/encounter-domain.ts";
+import { firstAvailableCode } from "./d1-scenario-map-repository.ts";
+import { scenarioCodeCandidates } from "../../shared/encounter-domain.ts";
 import { tokenRadiusCells, type CreatureSize } from "../../shared/creature-library.ts";
 import { mapSetupFromPackage } from "../../shared/map-package.ts";
 import { MAX_MAP_IMAGES, MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN } from "../../shared/resource-limits.ts";
@@ -321,7 +322,8 @@ async function finalizeProvisioning(
     throw new ScenarioProvisioningWriteError("revision_map_size_changed", "A revision cannot change map dimensions automatically; prepare a new scenario or adjust it in Map Workshop.");
   }
   const scenarioId = target?.id ?? input.createId();
-  const scenarioCode = target?.code ?? await uniqueScenarioCode(db, input.manifest.scenario.name);
+  const scenarioCode = target?.code ?? await firstAvailableCode(db, scenarioCodeCandidates(input.manifest.scenario.name));
+  if (!scenarioCode) throw new ScenarioProvisioningWriteError("scenario_code_exhausted", "No unique scenario code is available.");
   const scenarioName = input.manifest.scenario.name;
   const mapPackage = input.mapPackage;
   if (!target && !mapPackage) throw new ScenarioProvisioningWriteError("map_required", "A new scenario requires a prepared map.");
@@ -715,17 +717,6 @@ async function findTargetEncounter(db: D1Database, code: string): Promise<Encoun
   return db.prepare(
     "SELECT id, campaign_id, code, name, version, status, grid_width, grid_height, draft_updated_at FROM encounters WHERE code = ?",
   ).bind(code).first<EncounterTarget>();
-}
-
-async function uniqueScenarioCode(db: D1Database, name: string): Promise<string> {
-  const base = scenarioCodeFromName(name);
-  for (let attempt = 1; attempt <= 99; attempt += 1) {
-    const suffix = attempt === 1 ? "" : `-${attempt}`;
-    const code = `${base.slice(0, 24 - suffix.length)}${suffix}`;
-    const exists = await db.prepare("SELECT 1 AS found FROM encounters WHERE code = ? LIMIT 1").bind(code).first();
-    if (!exists) return code;
-  }
-  throw new ScenarioProvisioningWriteError("scenario_code_exhausted", "No unique scenario code is available.");
 }
 
 function defaultPartyPlacement(index: number, width: number, height: number) {

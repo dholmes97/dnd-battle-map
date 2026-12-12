@@ -1,3 +1,4 @@
+import { cleanId, cleanText } from "../../shared/input.ts";
 import { annotationGeometryIsBounded } from "../../shared/annotation-geometry.ts";
 import { MAX_ANNOTATIONS_PER_ENCOUNTER } from "../../shared/resource-limits.ts";
 import type { DurableAnnotation } from "../ports/annotation-fog-repository.ts";
@@ -121,14 +122,6 @@ function parseDurableDrawing(value: unknown, input: HistoryReplayInput): Durable
     expiresAt: null,
     createdAt,
   };
-}
-
-function cleanText(value: unknown, max: number) {
-  return typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, max) : "";
-}
-
-function cleanId(value: unknown) {
-  return typeof value === "string" ? value.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64) : "";
 }
 
 function strictId(value: unknown) {

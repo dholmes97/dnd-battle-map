@@ -1,8 +1,6 @@
 import {
   hydrateMapPackage,
-  mapSetupFromPackage,
-  parseMapPackage,
-  parseMapSetup,
+  parseStoredMapSetup,
   type MapImage,
   type MapPackage,
 } from "../shared/map-package.ts";
@@ -39,23 +37,9 @@ export function mapImageFromRow(row: MapImageRow): MapImage | null {
 export function hydrateStoredMap(imageRow: MapImageRow | null, setupJson: string | null): MapPackage | null {
   const image = imageRow ? mapImageFromRow(imageRow) : null;
   if (!image || !setupJson) return null;
-  try {
-    const setup = parseMapSetup(JSON.parse(setupJson), image.gridWidth, image.gridHeight);
-    return setup ? hydrateMapPackage(image, setup) : null;
-  } catch {
-    return null;
-  }
+  const setup = parseStoredMapSetup(setupJson, image.gridWidth, image.gridHeight);
+  return setup ? hydrateMapPackage(image, setup) : null;
 }
 
-export function serializedMapSetup(map: MapPackage): string {
-  return JSON.stringify(mapSetupFromPackage(map));
-}
-
-export function legacyMapPackage(value: string | null): MapPackage | null {
-  if (!value) return null;
-  try {
-    return parseMapPackage(JSON.parse(value));
-  } catch {
-    return null;
-  }
-}
+export const MAP_IMAGE_SELECT = `SELECT id, name, description, biome, mood, asset_path, grid_width, grid_height,
+  pixel_width, pixel_height, source_kind, source_prompt, is_active, created_at, updated_at FROM map_images`;

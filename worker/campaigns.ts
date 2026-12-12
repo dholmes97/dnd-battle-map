@@ -1,7 +1,14 @@
+import { json, methodNotAllowed } from "./http.ts";
+import { cleanId, cleanText } from "../shared/input.ts";
+import { ACTION_SELECT } from "./adapters/d1-columns.ts";
+import { readBatch } from "./adapters/d1-read-batch.ts";
+import { combatActionFromRow } from "./combat-action.ts";
+import { indexRowsByKey } from "../shared/projection-index.ts";
 import { starterStatements, saveHero, title } from "./alder.ts";
 import { listCampaignTrash, restoreCampaign, trashCampaign } from "./adapters/d1-campaign-trash.ts";
 import { secureRollDie } from "./dice.ts";
-import { scenarioCodeFromName } from "../shared/encounter-domain.ts";
+import { firstAvailableCode } from "./adapters/d1-scenario-map-repository.ts";
+import { scenarioCodeCandidates } from "../shared/encounter-domain.ts";
 import {
   API_JSON_BODY_MAX_BYTES,
   MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN,
@@ -12,7 +19,7 @@ import {
 import type { AuthenticatedIdentity } from "../shared/auth-domain.ts";
 import { readBoundedJsonObject } from "./request-security.ts";
 import type { Env } from "./types.ts";
-import { validateCombatActionValues, type CombatActionProfile } from "../shared/combat-rolling.ts";
+import { validateCombatActionValues } from "../shared/combat-rolling.ts";
 import { MAX_COMBAT_ACTIONS_PER_OWNER } from "../shared/resource-limits.ts";
 import { createD1CombatRollRepository } from "./adapters/d1-combat-roll-repository.ts";
 import type { CombatActionProfileRow } from "./ports/combat-roll-repository.ts";
@@ -88,7 +95,7 @@ export async function handleCampaignResource(
   campaignId: string,
   child: "hero" | "members" | "encounters" | "actions" | "email-delegation" | "restore" | null,
 ): Promise<Response> {
-  if (!cleanIdentifier(campaignId)) return json({ error: "Campaign not found." }, { status: 404 });
+  if (!cleanId(campaignId)) return json({ error: "Campaign not found." }, { status: 404 });
   const access = await env.DB.prepare(
     `SELECT cm.role, c.deleted_at, c.is_qa FROM campaigns c
      JOIN campaign_memberships cm ON cm.campaign_id = c.id
@@ -126,7 +133,7 @@ export async function handleCampaignResource(
     if (request.method !== "PATCH") return methodNotAllowed("PATCH");
     if (!await requireCampaignDm(env, identity.id, campaignId)) return json({ error: "Only this campaign's DM can delegate email preparation." }, { status: 403 });
     const body = await readBoundedJsonObject(request, API_JSON_BODY_MAX_BYTES);
-    if (!cleanIdentifier(body.membershipId) || typeof body.allowed !== "boolean") return json({ error: "Choose a member and permission." }, { status: 400 });
+    if (!cleanId(body.membershipId) || typeof body.allowed !== "boolean") return json({ error: "Choose a member and permission." }, { status: 400 });
     const result = await env.DB.prepare(`UPDATE campaign_memberships SET can_provision_scenarios = ?, updated_at = ?
       WHERE id = ? AND campaign_id = ? AND role = 'player'
       AND EXISTS (SELECT 1 FROM campaign_memberships dm WHERE dm.campaign_id = ? AND dm.identity_id = ? AND dm.role = 'dm')`)
@@ -153,69 +160,81 @@ export async function campaignListResponse(env: Env, identity: AuthenticatedIden
 }
 
 async function campaignAccess(env: Env, identity: AuthenticatedIdentity) {
-  const memberships = await env.DB.prepare(
-    `SELECT c.id, c.rules_release,c.score_method,cm.hero_revision,cm.hero_draft,c.slug, c.name, cm.id AS membership_id, cm.role, cm.can_provision_scenarios
-     FROM campaign_memberships cm
-     JOIN campaigns c ON c.id = cm.campaign_id
-     WHERE cm.identity_id = ? AND c.deleted_at IS NULL
-     ORDER BY c.name, c.id LIMIT ?`,
-  ).bind(identity.id, MAX_CAMPAIGNS).all<MembershipRow>();
-  const characters = await env.DB.prepare(
-    `SELECT cc.id, cc.hero_json, cc.campaign_id, cc.name, cc.class_name, cc.art_asset,
-            cc.size, cc.speed, cc.armor_class, cc.max_hp,
-            controller.identity_id AS controller_identity_id
-     FROM campaign_characters cc
-     JOIN campaign_memberships controller ON controller.id = cc.controller_membership_id
-     JOIN campaign_memberships access ON access.campaign_id = cc.campaign_id
-     JOIN campaigns c ON c.id = cc.campaign_id AND c.deleted_at IS NULL
-     WHERE access.identity_id = ? AND cc.is_active = 1
-     ORDER BY cc.campaign_id, cc.sort_order, cc.name, cc.id LIMIT ?`,
-  ).bind(identity.id, MAX_CAMPAIGNS * MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN).all<CharacterRow>();
-  const members = await env.DB.prepare(
-    `SELECT cm.campaign_id, cm.id AS membership_id, cm.identity_id, i.display_name, cm.role, cm.can_provision_scenarios
-     FROM campaign_memberships cm
-     JOIN identities i ON i.id = cm.identity_id
-     JOIN campaign_memberships access ON access.campaign_id = cm.campaign_id
-     JOIN campaigns c ON c.id = cm.campaign_id AND c.deleted_at IS NULL
-     WHERE access.identity_id = ?
-     ORDER BY cm.campaign_id, CASE cm.role WHEN 'dm' THEN 0 ELSE 1 END, i.display_name
-     LIMIT ?`,
-  ).bind(identity.id, MAX_CAMPAIGNS * MAX_CAMPAIGN_MEMBERS_PER_CAMPAIGN).all<MemberRow>();
-  const encounters = await env.DB.prepare(
-    `SELECT e.campaign_id, e.code, e.name, e.status, e.updated_at
-     FROM encounters e
-     JOIN campaign_memberships cm ON cm.campaign_id = e.campaign_id
-     JOIN campaigns c ON c.id = e.campaign_id AND c.deleted_at IS NULL
-     WHERE cm.identity_id = ?
-     ORDER BY e.updated_at DESC, e.name, e.code LIMIT ?`,
-  ).bind(identity.id, MAX_SCENARIOS).all<EncounterSummaryRow>();
-  const invited = await env.DB.prepare(
-    `SELECT id, display_name FROM identities
-     WHERE login_email <> '' AND id NOT LIKE 'identity-combat-qa-%'
-     ORDER BY display_name, id LIMIT ?`,
-  ).bind(MAX_CAMPAIGN_MEMBERS_PER_CAMPAIGN).all<{ id: string; display_name: string }>();
-  const actionRows = await env.DB.prepare(
-    `SELECT cap.id, cap.campaign_character_id, cap.creature_catalog_id, cap.name, cap.resolution_mode, cap.attack_bonus,
-            cap.attack_kind, cap.damage_dice_count, cap.damage_die_size, cap.damage_modifier,
-            cap.damage_type, cap.reach_feet, cap.range_feet, cap.manual_rider, cap.manual_rider_text,
-            cap.alternate_damage_json, cap.extra_damage_json, cap.source_kind, cap.source_ref, cap.sort_order,
-            cap.is_enabled, cap.created_at, cap.updated_at
-     FROM combat_action_profiles cap
-     JOIN campaign_characters cc ON cc.id = cap.campaign_character_id
-     JOIN campaign_memberships access ON access.campaign_id = cc.campaign_id
-     JOIN campaigns c ON c.id = cc.campaign_id AND c.deleted_at IS NULL
-     WHERE access.identity_id = ? AND cap.is_enabled = 1
-     ORDER BY cap.sort_order, cap.name, cap.id LIMIT ?`,
-  ).bind(identity.id, MAX_CAMPAIGNS * MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN * MAX_COMBAT_ACTIONS_PER_OWNER)
-    .all<CombatActionProfileRow>();
+  const { memberships, characters, members, encounters, invited, actionRows } = await readBatch<{
+    memberships: MembershipRow;
+    characters: CharacterRow;
+    members: MemberRow;
+    encounters: EncounterSummaryRow;
+    invited: { id: string; display_name: string };
+    actionRows: CombatActionProfileRow;
+  }>(env.DB, {
+    memberships: env.DB.prepare(
+      `SELECT c.id, c.rules_release,c.score_method,cm.hero_revision,cm.hero_draft,c.slug, c.name, cm.id AS membership_id, cm.role, cm.can_provision_scenarios
+       FROM campaign_memberships cm
+       JOIN campaigns c ON c.id = cm.campaign_id
+       WHERE cm.identity_id = ? AND c.deleted_at IS NULL
+       ORDER BY c.name, c.id LIMIT ?`,
+    ).bind(identity.id, MAX_CAMPAIGNS),
+    characters: env.DB.prepare(
+      `SELECT cc.id, cc.hero_json, cc.campaign_id, cc.name, cc.class_name, cc.art_asset,
+              cc.size, cc.speed, cc.armor_class, cc.max_hp,
+              controller.identity_id AS controller_identity_id
+       FROM campaign_characters cc
+       JOIN campaign_memberships controller ON controller.id = cc.controller_membership_id
+       JOIN campaign_memberships access ON access.campaign_id = cc.campaign_id
+       JOIN campaigns c ON c.id = cc.campaign_id AND c.deleted_at IS NULL
+       WHERE access.identity_id = ? AND cc.is_active = 1
+       ORDER BY cc.campaign_id, cc.sort_order, cc.name, cc.id LIMIT ?`,
+    ).bind(identity.id, MAX_CAMPAIGNS * MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN),
+    members: env.DB.prepare(
+      `SELECT cm.campaign_id, cm.id AS membership_id, cm.identity_id, i.display_name, cm.role, cm.can_provision_scenarios
+       FROM campaign_memberships cm
+       JOIN identities i ON i.id = cm.identity_id
+       JOIN campaign_memberships access ON access.campaign_id = cm.campaign_id
+       JOIN campaigns c ON c.id = cm.campaign_id AND c.deleted_at IS NULL
+       WHERE access.identity_id = ?
+       ORDER BY cm.campaign_id, CASE cm.role WHEN 'dm' THEN 0 ELSE 1 END, i.display_name
+       LIMIT ?`,
+    ).bind(identity.id, MAX_CAMPAIGNS * MAX_CAMPAIGN_MEMBERS_PER_CAMPAIGN),
+    encounters: env.DB.prepare(
+      `SELECT e.campaign_id, e.code, e.name, e.status, e.updated_at
+       FROM encounters e
+       JOIN campaign_memberships cm ON cm.campaign_id = e.campaign_id
+       JOIN campaigns c ON c.id = e.campaign_id AND c.deleted_at IS NULL
+       WHERE cm.identity_id = ?
+       ORDER BY e.updated_at DESC, e.name, e.code LIMIT ?`,
+    ).bind(identity.id, MAX_SCENARIOS),
+    invited: env.DB.prepare(
+      `SELECT id, display_name FROM identities
+       WHERE login_email <> '' AND id NOT LIKE 'identity-combat-qa-%'
+       ORDER BY display_name, id LIMIT ?`,
+    ).bind(MAX_CAMPAIGN_MEMBERS_PER_CAMPAIGN),
+    actionRows: env.DB.prepare(
+      `${ACTION_SELECT}
+       JOIN campaign_characters cc ON cc.id = cap.campaign_character_id
+       JOIN campaign_memberships access ON access.campaign_id = cc.campaign_id
+       JOIN campaigns c ON c.id = cc.campaign_id AND c.deleted_at IS NULL
+       WHERE access.identity_id = ? AND cap.is_enabled = 1
+       ORDER BY cap.sort_order, cap.name, cap.id LIMIT ?`,
+    ).bind(identity.id, MAX_CAMPAIGNS * MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN * MAX_COMBAT_ACTIONS_PER_OWNER),
+  });
+  const byCampaign = <T extends { campaign_id: string }>(rows: T[]) => indexRowsByKey(rows, (row) => row.campaign_id);
+  const charactersByCampaign = byCampaign(characters);
+  const membersByCampaign = byCampaign(members);
+  const encountersByCampaign = byCampaign(encounters);
+  const actionsByCharacter = indexRowsByKey(actionRows, (action) => action.campaign_character_id);
 
   return {
     identity,
     trash: await listCampaignTrash(env.DB, identity.id, Date.now()),
-    invitedIdentities: invited.results.map((entry) => ({ id: entry.id, displayName: entry.display_name })),
-    items: memberships.results.map((membership) => {
-      const campaignCharacters = characters.results.filter((character) => character.campaign_id === membership.id);
-      const campaignMembers = members.results.filter((member) => member.campaign_id === membership.id);
+    invitedIdentities: invited.map((entry) => ({ id: entry.id, displayName: entry.display_name })),
+    items: memberships.map((membership) => {
+      const campaignCharacters = charactersByCampaign.get(membership.id) ?? [];
+      const campaignMembers = membersByCampaign.get(membership.id) ?? [];
+      const byController = indexRowsByKey(campaignCharacters, (character) => character.controller_identity_id);
+      const summaries = new Map(campaignCharacters
+        .filter((character) => membership.role === "dm" || character.controller_identity_id === identity.id)
+        .map((character) => [character.id, characterSummary(character, actionsByCharacter.get(character.id))]));
       return {
         id: membership.id,
         slug: membership.slug,
@@ -227,20 +246,18 @@ async function campaignAccess(env: Env, identity: AuthenticatedIdentity) {
         membershipId: membership.membership_id,
         canProvisionScenarios: membership.role === "dm" || Boolean(membership.can_provision_scenarios),
         role: membership.role,
-        characters: campaignCharacters.filter((character) =>
-          membership.role === "dm" || character.controller_identity_id === identity.id,
-        ).map((character) => characterSummary(character, actionRows.results)),
+        characters: [...summaries.values()],
         members: campaignMembers.map((member) => ({
           membershipId: member.membership_id,
           canProvisionScenarios: member.role === "dm" || Boolean(member.can_provision_scenarios),
           identity: { id: member.identity_id, displayName: member.display_name },
           role: member.role,
-          characters: campaignCharacters.filter((character) => character.controller_identity_id === member.identity_id)
-            .map((character) => membership.role === "dm" || member.identity_id === identity.id
-              ? characterSummary(character, actionRows.results)
-              : { id: character.id, name: character.name, className: character.class_name, artAsset: character.art_asset }),
+          characters: (byController.get(member.identity_id) ?? []).map((character) =>
+            summaries.get(character.id) ?? {
+              id: character.id, name: character.name, className: character.class_name, artAsset: character.art_asset,
+            }),
         })),
-        encounters: encounters.results.filter((encounter) => encounter.campaign_id === membership.id).map((encounter) => ({
+        encounters: (encountersByCampaign.get(membership.id) ?? []).map((encounter) => ({
           code: encounter.code,
           name: encounter.name,
           status: encounter.status,
@@ -261,7 +278,7 @@ async function maintainCharacterAction(
   const body = await readBoundedJsonObject(request, API_JSON_BODY_MAX_BYTES);
   const repository = createD1CombatRollRepository(env.DB);
   if (request.method === "DELETE") {
-    const actionId = cleanIdentifier(body.actionId);
+    const actionId = cleanId(body.actionId);
     const action = await repository.findAction(actionId);
     if (!action?.campaign_character_id || !await mayMaintainCharacter(env, identity.id, campaignId, action.campaign_character_id)) {
       return json({ error: "Combat action not found." }, { status: 404 });
@@ -269,13 +286,13 @@ async function maintainCharacterAction(
     await repository.deleteAction(actionId);
     return json(await campaignAccess(env, identity));
   }
-  const characterId = cleanIdentifier(body.characterId);
+  const characterId = cleanId(body.characterId);
   const values = validateCombatActionValues(body.values);
   if (!characterId || !values || !await mayMaintainCharacter(env, identity.id, campaignId, characterId)) {
     return json({ error: "Character combat action is invalid or unavailable." }, { status: 403 });
   }
-  const actionId = cleanIdentifier(body.actionId) || crypto.randomUUID();
-  const existing = cleanIdentifier(body.actionId) ? await repository.findAction(actionId) : null;
+  const actionId = cleanId(body.actionId) || crypto.randomUUID();
+  const existing = cleanId(body.actionId) ? await repository.findAction(actionId) : null;
   if (existing && existing.campaign_character_id !== characterId) {
     return json({ error: "Combat action belongs to another character." }, { status: 409 });
   }
@@ -465,7 +482,7 @@ async function parsePlayers(
   for (const raw of value) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "The player list is invalid." };
     const entry = raw as Record<string, unknown>;
-    const identityId = cleanIdentifier(entry.identityId);
+    const identityId = cleanId(entry.identityId);
     if (!identityId || identityId === creatorIdentityId || seen.has(identityId)) return { error: "Each invited player may be added once." };
     const invited = await env.DB.prepare(
       "SELECT 1 AS found FROM identities WHERE id = ? AND login_email <> '' AND id NOT LIKE 'identity-combat-qa-%' LIMIT 1",
@@ -531,12 +548,8 @@ async function uniqueCampaignSlug(env: Env, name: string): Promise<string> {
 }
 
 async function uniqueEncounterCode(env: Env, name: string): Promise<string> {
-  const base = scenarioCodeFromName(name);
-  for (let suffix = 0; suffix < 100; suffix += 1) {
-    const candidate = suffix ? `${base.slice(0, 16)}-${suffix + 1}` : base;
-    if (!await env.DB.prepare("SELECT 1 AS found FROM encounters WHERE code = ? LIMIT 1").bind(candidate).first()) return candidate;
-  }
-  return `${base.slice(0, 11)}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  const candidates = scenarioCodeCandidates(name, "campaign");
+  return await firstAvailableCode(env.DB, candidates) ?? `${candidates[0].slice(0, 11)}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 }
 
 function characterSummary(character: CharacterRow, actionRows: CombatActionProfileRow[] = []) {
@@ -550,57 +563,12 @@ function characterSummary(character: CharacterRow, actionRows: CombatActionProfi
     speed: character.speed,
     armorClass: character.armor_class,
     maxHp: character.max_hp,
-    combatActions: actionRows.filter((action) => action.campaign_character_id === character.id)
-      .flatMap((action) => { const profile = campaignActionSummary(action); return profile ? [profile] : []; }),
+    combatActions: actionRows.map(combatActionFromRow).filter((profile) => profile !== null),
   };
-}
-
-function campaignActionSummary(row: CombatActionProfileRow): CombatActionProfile | null {
-  let alternateDamage: unknown = null;
-  let extraDamage: unknown = [];
-  try { extraDamage = JSON.parse(row.extra_damage_json ?? "[]"); } catch { return null; }
-  try { alternateDamage = row.alternate_damage_json ? JSON.parse(row.alternate_damage_json) : null; } catch { return null; }
-  const values = validateCombatActionValues({
-    name: row.name,
-    resolutionMode: row.resolution_mode,
-    attackBonus: row.attack_bonus,
-    attackKind: row.attack_kind,
-    damage: { count: row.damage_dice_count, sides: row.damage_die_size, modifier: row.damage_modifier },
-    damageType: row.damage_type,
-    reachFeet: row.reach_feet,
-    rangeFeet: row.range_feet,
-    manualRider: Boolean(row.manual_rider),
-    manualRiderText: row.manual_rider_text,
-    alternateDamage,
-    extraDamage,
-  });
-  return values ? {
-    ...values, id: row.id, ownerType: "character", ownerId: row.campaign_character_id!,
-    applicableTokenIds: [], source: "character", enabled: Boolean(row.is_enabled), sortOrder: row.sort_order,
-  } : null;
 }
 
 function boundedInteger(value: unknown, minimum: number, maximum: number, fallback: number): number | null {
   if (value === undefined || value === null || value === "") return fallback;
   const number = Number(value);
   return Number.isInteger(number) && number >= minimum && number <= maximum ? number : null;
-}
-
-function cleanIdentifier(value: unknown): string {
-  return typeof value === "string" ? value.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64) : "";
-}
-
-function cleanText(value: unknown, maximum: number): string {
-  return typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, maximum) : "";
-}
-
-function methodNotAllowed(allow: string): Response {
-  return json({ error: "Method not allowed." }, { status: 405, headers: { allow } });
-}
-
-function json(value: unknown, init: ResponseInit = {}): Response {
-  const headers = new Headers(init.headers);
-  headers.set("content-type", "application/json; charset=utf-8");
-  headers.set("cache-control", "no-store");
-  return new Response(JSON.stringify(value), { ...init, headers });
 }

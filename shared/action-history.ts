@@ -2,9 +2,25 @@ import { MAX_ANNOTATIONS_PER_ENCOUNTER } from "./resource-limits.ts";
 
 export type HistoryRow = { id: string; action_type: string; payload_json: string };
 
-export function isReversibleHistoryRow(row: HistoryRow, reversibleActionTypes: ReadonlySet<string>): boolean {
+const REVERSIBLE_ACTION_TYPES = new Set([
+  "token_moved",
+  "hp_changed",
+  "initiative_set",
+  "initiative_group_set",
+  "effect_added",
+  "effect_removed",
+  "annotation_added",
+  "annotation_removed",
+  "annotations_cleared",
+  "token_created",
+  "spell_effect_dismissed",
+  "token_deleted",
+  "token_updated",
+]);
+
+export function isReversibleHistoryRow(row: HistoryRow): boolean {
   if (row.action_type === "action_undone" || row.action_type === "action_redone") return true;
-  if (!reversibleActionTypes.has(row.action_type)) return false;
+  if (!REVERSIBLE_ACTION_TYPES.has(row.action_type)) return false;
   if (row.action_type === "token_deleted") {
     try { return JSON.parse(row.payload_json)?.token?.kind === "summon"; }
     catch { return false; }
@@ -29,33 +45,32 @@ export function isReversibleHistoryRow(row: HistoryRow, reversibleActionTypes: R
   }
 }
 
-export function deriveHistoryActionIds(chronologicalRows: HistoryRow[], reversibleActionTypes: ReadonlySet<string>): { undoIds: string[]; redoIds: string[] } {
-  const knownIds = new Set<string>();
-  const undoIds: string[] = [];
-  const redoIds: string[] = [];
-  for (const row of chronologicalRows) {
-    if (reversibleActionTypes.has(row.action_type)) {
-      knownIds.add(row.id);
-      undoIds.push(row.id);
-      redoIds.length = 0;
+// The repository returns the most recent actions first. Replay oldest first so
+// a fresh edit clears redo, even when older entries have fallen out of the window.
+export function historyStacks<T extends HistoryRow>(rows: readonly T[]) {
+  const actions = new Map<string, T>();
+  const undo: T[] = [];
+  const redo: T[] = [];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (!isReversibleHistoryRow(row)) continue;
+    if (REVERSIBLE_ACTION_TYPES.has(row.action_type)) {
+      actions.set(row.id, row);
+      undo.push(row);
+      redo.length = 0;
       continue;
     }
-    if (row.action_type !== "action_undone" && row.action_type !== "action_redone") continue;
     try {
-      const payload = JSON.parse(row.payload_json);
-      if (!payload.actionId || !knownIds.has(payload.actionId)) continue;
-      if (row.action_type === "action_undone") {
-        const index = undoIds.lastIndexOf(payload.actionId);
-        if (index >= 0) undoIds.splice(index, 1);
-        redoIds.push(payload.actionId);
-      } else {
-        const index = redoIds.lastIndexOf(payload.actionId);
-        if (index >= 0) redoIds.splice(index, 1);
-        undoIds.push(payload.actionId);
-      }
+      const action = actions.get(JSON.parse(row.payload_json)?.actionId);
+      if (!action) continue;
+      const isUndo = row.action_type === "action_undone";
+      const source = isUndo ? undo : redo;
+      const index = source.lastIndexOf(action);
+      if (index >= 0) source.splice(index, 1);
+      (isUndo ? redo : undo).push(action);
     } catch {
       // Malformed audit rows remain recorded but cannot affect active history.
     }
   }
-  return { undoIds: [...undoIds].reverse(), redoIds: [...redoIds].reverse() };
+  return { undo: undo.slice(-10).reverse(), redo: redo.slice(-10).reverse() };
 }

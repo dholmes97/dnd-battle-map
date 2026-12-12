@@ -1,5 +1,10 @@
+import { json, methodNotAllowed } from "./http.ts";
+import { cleanCode, cleanId, cleanText } from "../shared/input.ts";
+import { combatActionFromRow } from "./combat-action.ts";
+import { TOKEN_COLUMNS } from "./adapters/d1-columns.ts";
 import { secureRollDie } from "./dice.ts";
-import { readTable, readTableJournal, journalCommand } from "./commands/journal-commands.ts";
+import { readTable, readProjection } from "./adapters/d1-encounter-projection.ts";
+import { journalCommand } from "./commands/journal-commands.ts";
 import { projectJournal } from "../shared/journal.ts";
 import { encounterProfiles } from "../shared/field-guide.ts";
 import {
@@ -15,9 +20,9 @@ import {
   type CreatureSize,
   isCreatureSize,
 } from "../shared/creature-library";
-import { hydrateMapPackage, parseMapSetup } from "../shared/map-package";
+import { hydrateMapPackage, parseStoredMapSetup, readMapPackage } from "../shared/map-package";
 import { identityControlsToken, resolveTokenController } from "../shared/token-control.ts";
-import { deriveHistoryActionIds, isReversibleHistoryRow } from "../shared/action-history.ts";
+import { historyStacks } from "../shared/action-history.ts";
 import { healthBand } from "../shared/health.ts";
 import { movementPolicyDenial } from "../shared/battle-map-policies.ts";
 import { transitionTokenMove } from "../shared/encounter-transitions.ts";
@@ -49,7 +54,6 @@ import {
   type CommandPayload,
   type EncounterState,
   type Role,
-  type SharedToken,
 } from "../shared/contracts";
 import { parseCommandRequest } from "../shared/command-parser.ts";
 import {
@@ -59,7 +63,6 @@ import {
   projectDamageAdjudication,
   validateCombatActionValues,
   validActionDamageDice,
-  type CombatActionProfile,
   type DamageAdjudication,
 } from "../shared/combat-rolling.ts";
 import { bearerSecretMatches } from "../shared/secret-auth.ts";
@@ -88,18 +91,12 @@ import {
   CATALOG_IMPORT_MAX_DECODED_BYTES,
   HANDOUT_MULTIPART_MAX_BYTES,
   MAX_ACTIONS_PER_ENCOUNTER,
-  MAX_ANNOTATIONS_PER_ENCOUNTER,
   MAX_CATALOG_ASSET_VARIANTS,
   MAX_CATALOG_ENTRIES,
   MAX_CATALOG_FAMILIES,
-  MAX_EFFECTS_PER_ENCOUNTER,
-  MAX_HANDOUT_ROWS_PER_ENCOUNTER,
-  MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN,
   MAX_COMBAT_ACTIONS_PER_OWNER,
-  MAX_MAP_IMAGES,
   MAX_PARTICIPANTS_PER_ENCOUNTER,
   MAX_SCENARIOS,
-  MAX_TOKENS_PER_ENCOUNTER,
   RATE_LIMIT_POLICIES,
 } from "../shared/resource-limits.ts";
 import {
@@ -108,7 +105,7 @@ import {
   type ChatHandoutCommandContext,
 } from "./commands/chat-handout-commands";
 import type { CommandOutcome } from "./commands/types";
-import type { CombatActionProfileRow, CombatRollRow, DamageProposalRow } from "./ports/combat-roll-repository.ts";
+import type { CombatRollRow } from "./ports/combat-roll-repository.ts";
 import { createD1ChatHandoutRepository, createR2HandoutObjectStorage } from "./adapters/d1-chat-handout-repository";
 import {
   addAnnotation,
@@ -131,7 +128,7 @@ import {
   type ScenarioMapCommandContext,
 } from "./commands/scenario-map-commands";
 import { createD1ScenarioMapRepository } from "./adapters/d1-scenario-map-repository";
-import { hydrateStoredMap, legacyMapPackage, mapImageFromRow } from "./map-images.ts";
+import { hydrateStoredMap, mapImageFromRow } from "./map-images.ts";
 import {
   advanceTurn,
   correctTurn,
@@ -190,17 +187,12 @@ import { handleScenarioProvisioningApi } from "./scenario-provisioning-api.ts";
 import { authenticatedIdentity, handleAuthRequest } from "./auth.ts";
 import { purgeExpiredCampaign } from "./adapters/d1-campaign-trash.ts";
 import { handleCampaignCollection, handleCampaignResource } from "./campaigns.ts";
-import { handleQaSession, resetQaFixture } from "./qa-sessions.ts";
+import { handleQaSession, QA_SESSION_TTL_MS, resetQaFixture } from "./qa-sessions.ts";
 import type {
-  ActionRow,
-  AnnotationRow,
-  ChatMessageRow,
   CreatureCatalogRow,
-  EffectRow,
   EncounterRow,
   Env,
   HandoutRow,
-  MapImageRow,
   ParticipantRow,
   TokenRow,
   WorkerExecutionContext,
@@ -395,7 +387,7 @@ async function handleCreatureAsset(request: Request, env: Env, rawKey: string): 
   return new Response(bytes, { headers: { ...cacheHeaders, "content-type": creatureContentType(key), "x-creature-asset-source": thumbnail ? "original-thumbnail-fallback" : "r2-original" } });
 }
 
-async function handleCreatureDisplayAsset(request: Request, env: Env, rawKey: string): Promise<Response> {
+async function handleCreatureDisplayAsset(env: Env, rawKey: string): Promise<Response> {
   const key = cleanCreatureAssetKey(rawKey);
   if (!key || !/\.webp$/i.test(key)) return new Response("Not found", { status: 404 });
   if (env.MAP_ASSETS) {
@@ -422,14 +414,6 @@ async function handleCreatureDisplayAsset(request: Request, env: Env, rawKey: st
       "x-creature-asset-source": "missing-display-webp-v1",
     },
   });
-}
-
-function json(data: unknown, init: ResponseInit = {}): Response {
-  const headers = new Headers(init.headers);
-  headers.set("content-type", "application/json; charset=utf-8");
-  headers.set("cache-control", "no-store");
-  headers.set("x-content-type-options", "nosniff");
-  return new Response(JSON.stringify(data), { ...init, headers });
 }
 
 type ProjectionTelemetry = {
@@ -606,7 +590,7 @@ async function productionBackupTables(env: Env): Promise<Array<{ name: string; s
 }
 
 async function handleProductionD1Backup(request: Request, env: Env): Promise<Response> {
-  if (request.method !== "GET") return json({ error: "Method not allowed." }, { status: 405, headers: { allow: "GET" } });
+  if (request.method !== "GET") return methodNotAllowed("GET");
   if (!authorizedProductionBackup(request, env)) return json({ error: "Backup authorization failed." }, { status: 401 });
   const url = new URL(request.url);
   const requestedTable = url.searchParams.get("table");
@@ -646,7 +630,7 @@ async function handleProductionD1Backup(request: Request, env: Env): Promise<Res
 }
 
 async function handleProductionR2Backup(request: Request, env: Env, object = false): Promise<Response> {
-  if (request.method !== "GET") return json({ error: "Method not allowed." }, { status: 405, headers: { allow: "GET" } });
+  if (request.method !== "GET") return methodNotAllowed("GET");
   if (!authorizedProductionBackup(request, env)) return json({ error: "Backup authorization failed." }, { status: 401 });
   if (!env.MAP_ASSETS) return json({ error: "Backup object storage is unavailable." }, { status: 503 });
   const url = new URL(request.url);
@@ -684,39 +668,12 @@ async function handleProductionR2Backup(request: Request, env: Env, object = fal
   });
 }
 
-function cleanCode(value: string): string {
+function codeFromPath(value: string): string {
   try {
-    return decodeURIComponent(value)
-      .toUpperCase()
-      .replace(/[^A-Z0-9-]/g, "")
-      .slice(0, 24);
+    return cleanCode(decodeURIComponent(value));
   } catch {
     return "";
   }
-}
-
-function cleanParticipantId(value: unknown): string {
-  return typeof value === "string"
-    ? value.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64)
-    : "";
-}
-
-function cleanSessionSecret(value: unknown): string {
-  return typeof value === "string"
-    ? value.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64)
-    : "";
-}
-
-function cleanTokenId(value: unknown): string {
-  return typeof value === "string"
-    ? value.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64)
-    : "";
-}
-
-function cleanText(value: unknown, max = 64): string {
-  return typeof value === "string"
-    ? value.trim().replace(/\s+/g, " ").slice(0, max)
-    : "";
 }
 
 const REQUIRED_SCHEMA_MIGRATION = "0055_campaign_trash.sql";
@@ -745,7 +702,7 @@ async function ensureSchema(env: Env): Promise<void> {
 }
 async function handleCreatureCatalog(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET") {
-    return json({ error: "Method not allowed." }, { status: 405, headers: { allow: "GET" } });
+    return methodNotAllowed("GET");
   }
   await ensureSchema(env);
   const rateLimited = await enforceRateLimit(request, env, "creature-catalog", RATE_LIMIT_POLICIES.publicRead);
@@ -837,7 +794,7 @@ function cleanCatalogSpeed(value: unknown, required = false): number | null {
 
 async function handleCreatureCatalogImport(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") {
-    return json({ error: "Method not allowed." }, { status: 405, headers: { allow: "POST" } });
+    return methodNotAllowed("POST");
   }
   if (!authorizedCatalogImport(request, env)) {
     return json({ error: "Catalog import authorization failed." }, { status: 401 });
@@ -1066,7 +1023,7 @@ async function handleCreatureDisplayAssetImport(request: Request, env: Env): Pro
     return json({ variant: "display", version: 1, objectCount: Number(summary?.object_count) || 0, byteCount: Number(summary?.byte_count) || 0 });
   }
   if (request.method !== "POST") {
-    return json({ error: "Method not allowed." }, { status: 405, headers: { allow: "GET, POST" } });
+    return methodNotAllowed("GET, POST");
   }
   const rateLimited = await enforceRateLimit(
     request, env, "catalog-display-import", RATE_LIMIT_POLICIES.catalogDisplayImport, "authorized-importer",
@@ -1207,7 +1164,7 @@ async function importCreatureDisplayAssets(request: Request, env: Env, storage: 
 
 async function handleCreatureCatalogActionImport(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") {
-    return json({ error: "Method not allowed." }, { status: 405, headers: { allow: "POST" } });
+    return methodNotAllowed("POST");
   }
   if (!authorizedCatalogImport(request, env)) {
     return json({ error: "Catalog import authorization failed." }, { status: 401 });
@@ -1301,51 +1258,21 @@ async function isAllowedTokenArt(env: Env, value: unknown): Promise<boolean> {
   return Boolean(creature);
 }
 
-async function findEncounter(env: Env, code: string): Promise<EncounterRow | null> {
+async function findEncounter(env: Env, code: string, projectionTime?: number) {
   return env.DB.prepare(
     `SELECT id, campaign_id, code, name, dm_briefing, version, status, map_asset, map_package_json,
             active_map_preset_id, active_map_image_id, active_map_setup_json,
             draft_map_image_id, draft_map_setup_json, draft_updated_at,
             grid_width, grid_height, current_round,
             active_initiative_order, strict_movement, updated_at
+            ${projectionTime === undefined ? "" : `, journal_json, EXISTS (
+              SELECT 1 FROM annotations WHERE encounter_id = encounters.id AND expires_at <= ?
+            ) AS expired`}
      FROM encounters WHERE code = ?
        AND NOT EXISTS (SELECT 1 FROM campaigns c WHERE c.id = encounters.campaign_id AND c.deleted_at IS NOT NULL)`,
   )
-    .bind(code)
-    .first<EncounterRow>();
-}
-
-function combatActionFromRow(row: CombatActionProfileRow): CombatActionProfile | null {
-  let alternateDamage: unknown = null;
-  let extraDamage: unknown = [];
-  try { extraDamage = JSON.parse(row.extra_damage_json ?? "[]"); } catch { return null; }
-  try { alternateDamage = row.alternate_damage_json ? JSON.parse(row.alternate_damage_json) : null; } catch { return null; }
-  const values = validateCombatActionValues({
-    name: row.name,
-    resolutionMode: row.resolution_mode,
-    attackBonus: row.attack_bonus,
-    attackKind: row.attack_kind,
-    damage: { count: row.damage_dice_count, sides: row.damage_die_size, modifier: row.damage_modifier },
-    damageType: row.damage_type,
-    reachFeet: row.reach_feet,
-    rangeFeet: row.range_feet,
-    manualRider: Boolean(row.manual_rider),
-    manualRiderText: row.manual_rider_text,
-    alternateDamage,
-    extraDamage,
-  });
-  const ownerType = row.campaign_character_id ? "character" as const : "creature" as const;
-  const ownerId = row.campaign_character_id ?? row.creature_catalog_id;
-  return values && ownerId ? {
-    ...values,
-    id: row.id,
-    ownerType,
-    ownerId,
-    applicableTokenIds: [],
-    source: ownerType === "character" ? "character" : "creature-catalog",
-    enabled: Boolean(row.is_enabled),
-    sortOrder: row.sort_order,
-  } : null;
+    .bind(...(projectionTime === undefined ? [code] : [projectionTime, code]))
+    .first<EncounterRow & { journal_json?: string | null; expired?: number }>();
 }
 
 function sharedCombatRollFromRow(row: CombatRollRow & { participant_name: string }, viewerId: string, viewerRole: Role): EncounterState["combatRolls"][number] | null {
@@ -1418,17 +1345,9 @@ function isDamageAdjudication(value: unknown): value is DamageAdjudication {
     value === "immune" || value === "adjust" || value === "reject" || value === "cancel";
 }
 
-function parseStoredMapSetup(serialized: string, width: number, height: number) {
-  try {
-    return parseMapSetup(JSON.parse(serialized), width, height);
-  } catch {
-    return null;
-  }
-}
-
 async function handleEncounterList(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET") {
-    return json({ error: "Method not allowed." }, { status: 405, headers: { allow: "GET" } });
+    return methodNotAllowed("GET");
   }
   await ensureSchema(env);
   const identity = await authenticatedIdentity(request, env);
@@ -1451,35 +1370,37 @@ async function handleEncounterList(request: Request, env: Env): Promise<Response
   })) });
 }
 
-async function participantFromHeaders(
-  request: Request,
-  env: Env,
-  encounterId: string,
-): Promise<ParticipantRow | null> {
-  const participantId = cleanParticipantId(
-    request.headers.get("x-participant-id"),
-  );
-  const sessionSecret = cleanSessionSecret(
-    request.headers.get("x-session-secret"),
-  );
-  if (!participantId || !sessionSecret) return null;
-  return env.DB.prepare(
-    `SELECT id, name, role, identity_id, authenticated_actor_identity_id, qa_persona, campaign_membership_id FROM participants
-     WHERE id = ? AND encounter_id = ? AND session_secret = ?
-       AND (qa_persona IS NULL OR last_seen_at > ?)`,
-  )
-    .bind(participantId, encounterId, sessionSecret, Date.now() - 2 * 60 * 60 * 1_000)
-    .first<ParticipantRow>();
+type EncounterHeader = Pick<EncounterRow, "id" | "code" | "version">;
+
+// Keep the most frequent read independent of the size of the map, briefing and
+// draft. The left join distinguishes a missing encounter from an invalid session.
+async function encounterSession(request: Request, env: Env, code: string) {
+  const id = cleanId(request.headers.get("x-participant-id"));
+  const secret = cleanId(request.headers.get("x-session-secret"));
+  const row = await env.DB.prepare(
+    `SELECT e.id AS encounter_id, e.code, e.version, p.id, p.name, p.role, p.identity_id,
+            p.authenticated_actor_identity_id, p.qa_persona, p.campaign_membership_id
+     FROM encounters e LEFT JOIN participants p
+       ON p.encounter_id = e.id AND p.id = ? AND p.session_secret = ?
+       AND (p.qa_persona IS NULL OR p.last_seen_at > ?)
+     WHERE e.code = ? AND NOT EXISTS (
+       SELECT 1 FROM campaigns c WHERE c.id = e.campaign_id AND c.deleted_at IS NOT NULL
+     )`,
+  ).bind(id || null, secret || null, Date.now() - QA_SESSION_TTL_MS, code)
+    .first<ParticipantRow & { encounter_id: string; code: string; version: number }>();
+  return {
+    encounter: row && { id: row.encounter_id, code: row.code, version: row.version },
+    participant: row?.id ? row : null,
+  };
 }
 
 async function handleHandoutUpload(request: Request, env: Env, code: string): Promise<Response> {
   if (request.method !== "POST") {
-    return json({ error: "Method not allowed." }, { status: 405, headers: { allow: "POST" } });
+    return methodNotAllowed("POST");
   }
   await ensureSchema(env);
-  const encounter = await findEncounter(env, code);
+  const { encounter, participant } = await encounterSession(request, env, code);
   if (!encounter) return json({ error: "Encounter not found." }, { status: 404 });
-  const participant = await participantFromHeaders(request, env, encounter.id);
   if (!participant) return json({ error: "Participant session is invalid." }, { status: 401 });
   if (participant.role !== "dm") return json({ error: "Only the DM can prepare handouts." }, { status: 403 });
   if (!env.MAP_ASSETS) return json({ error: "Handout storage is unavailable." }, { status: 503 });
@@ -1507,12 +1428,12 @@ async function persistHandoutUpload(
   request: Request,
   env: Env,
   storage: R2Bucket,
-  encounter: EncounterRow,
+  encounter: EncounterHeader,
   participant: ParticipantRow,
 ): Promise<Response> {
   const form = await readBoundedFormData(request, HANDOUT_MULTIPART_MAX_BYTES);
   const title = cleanHandoutTitle(form.get("title"));
-  const replaceId = cleanTokenId(form.get("replaceId"));
+  const replaceId = cleanId(form.get("replaceId"));
   const display = form.get("display");
   const thumbnail = form.get("thumbnail");
   if (!title) return json({ error: "Give the handout a title." }, { status: 400 });
@@ -1660,9 +1581,8 @@ async function handleHandoutAsset(
 ): Promise<Response> {
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
   await ensureSchema(env);
-  const encounter = await findEncounter(env, code);
+  const { encounter, participant } = await encounterSession(request, env, code);
   if (!encounter) return new Response("Not found", { status: 404 });
-  const participant = await participantFromHeaders(request, env, encounter.id);
   if (!participant) return new Response("Unauthorized", { status: 401 });
   const rateLimited = await enforceRateLimit(
     request,
@@ -1676,7 +1596,7 @@ async function handleHandoutAsset(
     `SELECT id, title, display_key, thumbnail_key, mime_type, width, height,
             display_bytes, thumbnail_bytes, created_by, created_at, updated_at, deleted_at
      FROM handouts WHERE id = ? AND encounter_id = ?`,
-  ).bind(cleanTokenId(handoutId), encounter.id).first<HandoutRow>();
+  ).bind(cleanId(handoutId), encounter.id).first<HandoutRow>();
   if (!handout || handout.deleted_at !== null) return new Response("Not found", { status: 404 });
   if (participant.role !== "dm") {
     const delivery = await env.DB.prepare(
@@ -1704,16 +1624,10 @@ async function handleHandoutAsset(
   });
 }
 
-async function expireAnnotations(
-  env: Env,
-  encounter: EncounterRow,
-): Promise<void> {
+async function projectionHeader(env: Env, code: string) {
   const now = Date.now();
-  const expired = await env.DB.prepare(
-    `SELECT 1 AS found FROM annotations
-     WHERE encounter_id = ? AND expires_at IS NOT NULL AND expires_at <= ? LIMIT 1`,
-  ).bind(encounter.id, now).first();
-  if (!expired) return;
+  const encounter = await findEncounter(env, code, now);
+  if (!encounter?.expired) return encounter;
   await env.DB.batch([
     env.DB.prepare(
       `DELETE FROM annotations
@@ -1723,136 +1637,45 @@ async function expireAnnotations(
       "UPDATE encounters SET version = version + 1, updated_at = ? WHERE id = ?",
     ).bind(now, encounter.id),
   ]);
-}
-
-function coarseHealth(hp: number | null, maxHp: number | null): SharedToken["healthState"] {
-  return healthBand(hp, maxHp);
+  return findEncounter(env, code, now);
 }
 
 async function encounterState(
   env: Env,
   code: string,
-  viewer: ParticipantRow | null = null,
+  viewer: ParticipantRow,
   telemetry?: ApiRequestTelemetry,
 ): Promise<EncounterState | null> {
   const projectionStartedAt = performance.now();
-  let encounter = await findEncounter(env, code);
+  const encounter = await projectionHeader(env, code);
   if (!encounter) return null;
-  await expireAnnotations(env, encounter);
-  encounter = await findEncounter(env, code);
-  const tokens = await env.DB.prepare(
-    `SELECT t.hero_json, t.id, t.name, t.x, t.y, t.art_asset, t.kind, t.size, t.speed,
-            t.fly_speed, t.swim_speed, t.climb_speed, t.burrow_speed,
-            t.armor_class, t.hp, t.max_hp, t.temporary_hp, t.catalog_creature_id, t.is_hidden, t.spell_cone_json,
-            t.summoner_token_id, t.campaign_character_id, t.initiative,
-            t.initiative_group_id, t.initiative_order, t.turn_complete, t.movement_used, t.altitude,
-            t.movement_origin_x, t.movement_origin_y,
-            t.owner_participant_id, t.owner_name
-     FROM tokens t
-     WHERE t.encounter_id = ? ORDER BY t.name, t.id LIMIT ?`,
-  )
-    .bind(encounter!.id, MAX_TOKENS_PER_ENCOUNTER)
-    .all<TokenRow>();
-  const characterControllers = await env.DB.prepare(
-    `SELECT cc.id AS character_id, json_extract(cc.hero_json,'$.revision') AS hero_revision,cc.beyond20_character_id, cm.identity_id, i.display_name
-     FROM campaign_characters cc
-     JOIN campaign_memberships cm ON cm.id = cc.controller_membership_id
-     JOIN identities i ON i.id = cm.identity_id
-     WHERE cc.campaign_id = ? AND cc.is_active = 1
-     ORDER BY cc.sort_order, cc.id LIMIT ?`,
-  ).bind(encounter!.campaign_id, MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN).all<{
-    character_id: string; hero_revision: number | null; beyond20_character_id: string | null; identity_id: string; display_name: string;
-  }>();
-  const dungeonMaster = await env.DB.prepare(
-    `SELECT cm.identity_id, i.display_name
-     FROM campaign_memberships cm
-     JOIN identities i ON i.id = cm.identity_id
-     WHERE cm.campaign_id = ? AND cm.role = 'dm'
-     ORDER BY cm.created_at, cm.id LIMIT 1`,
-  ).bind(encounter!.campaign_id).first<{ identity_id: string; display_name: string }>();
-
-  const effects = await env.DB.prepare(
-    `SELECT id, token_id, name, effect_type, duration_rounds, expires_round,
-            reminder_timing
-     FROM effects WHERE encounter_id = ? ORDER BY created_at, id LIMIT ?`,
-  )
-    .bind(encounter!.id, MAX_EFFECTS_PER_ENCOUNTER)
-    .all<EffectRow>();
-  const annotations = await env.DB.prepare(
-    `SELECT id, annotation_type, x, y, x2, y2, color, label, created_by,
-            expires_at
-     FROM annotations WHERE encounter_id = ? ORDER BY created_at, id LIMIT ?`,
-  )
-    .bind(encounter!.id, MAX_ANNOTATIONS_PER_ENCOUNTER)
-    .all<AnnotationRow>();
-  const recentChatMessages = viewer
-    ? await env.DB.prepare(
-        `SELECT cm.id, cm.sender_name, cm.sender_role, cm.recipient_name, cm.body,
-                cm.handout_id, cm.show_immediately, cm.created_at, h.title AS handout_title,
-                h.width AS handout_width, h.height AS handout_height,
-                h.updated_at AS handout_updated_at,
-                h.deleted_at AS handout_deleted_at
-         FROM chat_messages cm
-         LEFT JOIN handouts h ON h.id = cm.handout_id
-         WHERE cm.encounter_id = ?
-           AND (? = 'dm' OR cm.recipient_name IS NULL OR cm.sender_name = ? OR cm.recipient_name = ?)
-         ORDER BY cm.created_at DESC, cm.id DESC LIMIT 200`,
-      ).bind(encounter!.id, viewer.role, viewer.name, viewer.name).all<ChatMessageRow>()
-    : { results: [] as ChatMessageRow[] };
-  const handouts = viewer?.role === "dm"
-    ? await env.DB.prepare(
-        `SELECT h.id, h.title, h.display_key, h.thumbnail_key, h.mime_type,
-                h.width, h.height, h.display_bytes, h.thumbnail_bytes,
-                h.created_by, h.created_at, h.updated_at, h.deleted_at,
-                COUNT(cm.id) AS message_count
-         FROM handouts h
-         LEFT JOIN chat_messages cm ON cm.handout_id = h.id
-         WHERE h.encounter_id = ? AND h.deleted_at IS NULL
-         GROUP BY h.id
-         ORDER BY h.created_at DESC, h.id DESC LIMIT ?`,
-      ).bind(encounter!.id, Math.min(HANDOUT_MAX_PER_SCENARIO, MAX_HANDOUT_ROWS_PER_ENCOUNTER)).all<HandoutRow>()
-    : { results: [] as HandoutRow[] };
-  const availableHistory = viewer
-    ? await historyStacks(env, encounter!.id, viewer.id)
-    : { undo: [], redo: [] };
-  const mapImageRows = viewer?.role === "dm"
-    ? await env.DB.prepare(
-        `SELECT id, name, description, biome, mood, asset_path, grid_width, grid_height,
-                pixel_width, pixel_height, source_kind, source_prompt, is_active,
-                created_at, updated_at
-         FROM map_images
-         WHERE is_active = 1 OR id = ? OR id = ?
-         ORDER BY is_active DESC, name, id LIMIT ?`,
-      ).bind(encounter!.active_map_image_id, encounter!.draft_map_image_id, MAX_MAP_IMAGES).all<MapImageRow>()
-    : encounter!.active_map_image_id
-      ? await env.DB.prepare(
-          `SELECT id, name, description, biome, mood, asset_path, grid_width, grid_height,
-                  pixel_width, pixel_height, source_kind, source_prompt, is_active,
-                  created_at, updated_at
-           FROM map_images WHERE id = ? LIMIT 1`,
-        ).bind(encounter!.active_map_image_id).all<MapImageRow>()
-      : { results: [] as MapImageRow[] };
-  const mapImageById = new Map(mapImageRows.results.map((row) => [row.id, row]));
+  const dm = viewer.role === "dm";
+  const {
+    tokens, characterControllers, dungeonMaster, effects, annotations, recentChatMessages, handouts,
+    history, mapImageRows, actionRows, rollRows, proposalRows, table, journal,
+  } = await readProjection(env.DB, encounter, viewer);
+  const availableHistory = historyStacks(history);
+  const mapImageById = new Map(mapImageRows.map((row) => [row.id, row]));
   const activeMapPackage = hydrateStoredMap(
-    encounter!.active_map_image_id ? mapImageById.get(encounter!.active_map_image_id) ?? null : null,
-    encounter!.active_map_setup_json,
-  ) ?? legacyMapPackage(encounter!.map_package_json);
-  const draftMapPackage = viewer?.role === "dm"
+    encounter.active_map_image_id ? mapImageById.get(encounter.active_map_image_id) ?? null : null,
+    encounter.active_map_setup_json,
+  ) ?? readMapPackage(encounter.map_package_json);
+  const draftMapPackage = dm
     ? hydrateStoredMap(
-        encounter!.draft_map_image_id ? mapImageById.get(encounter!.draft_map_image_id) ?? null : null,
-        encounter!.draft_map_setup_json,
+        encounter.draft_map_image_id ? mapImageById.get(encounter.draft_map_image_id) ?? null : null,
+        encounter.draft_map_setup_json,
       ) ?? activeMapPackage
     : null;
 
-  const tokenById = new Map(tokens.results.map((token) => [token.id, token]));
-  const controllerByCharacterId = new Map(characterControllers.results.map((controller) => [
+  const tokenById = new Map(tokens.map((token) => [token.id, token]));
+  const controllerByCharacterId = new Map(characterControllers.map((controller) => [
     controller.character_id,
-    { identityId: controller.identity_id, name: controller.display_name },
+    { ...controller, identityId: controller.identity_id, name: controller.display_name },
   ]));
-  const effectsByToken = indexRowsByKey(effects.results, (effect) => effect.token_id);
+  const effectsByToken = indexRowsByKey(effects, (effect) => effect.token_id);
   const dungeonMasterController = {
     identityId: dungeonMaster?.identity_id ?? null,
-    name: dungeonMaster?.display_name ?? "Dungeon Master",
+    name: dungeonMaster?.name ?? "Dungeon Master",
   };
   const controllers = new Map<string, { identityId: string | null; name: string }>();
   const controller = (token: TokenRow): { identityId: string | null; name: string } => {
@@ -1863,74 +1686,40 @@ async function encounterState(
     return value;
   };
   const viewerControls = (token: TokenRow) => Boolean(
-    viewer && identityControlsToken(viewer, controller(token)),
+    identityControlsToken(viewer, controller(token)),
   );
-  const visibilityTokens = tokens.results.map((token) => ({
+  const visibilityTokens = tokens.map((token) => ({
     x: token.x, y: token.y, kind: token.kind, controlledByViewer: viewerControls(token),
   }));
   const fogVisibility = visibilityForViewer(activeMapPackage, visibilityTokens, viewer) as EncounterState["encounter"]["fogVisibility"];
-  const visibleTokens = tokens.results.filter(
+  const visibleTokens = tokens.filter(
     (token) =>
-      ((!token.is_hidden || viewer?.role === "dm" || (token.kind !== SPELL_EFFECT_KIND && viewerControls(token))) &&
-      (viewer?.role === "dm" || viewerControls(token) || pointVisibleToViewer(token, fogVisibility))),
+      ((!token.is_hidden || dm || (token.kind !== SPELL_EFFECT_KIND && viewerControls(token))) &&
+      (dm || viewerControls(token) || pointVisibleToViewer(token, fogVisibility))),
   );
-  const actionRows = await env.DB.prepare(
-        `SELECT cap.id, cap.campaign_character_id, cap.creature_catalog_id, cap.name, cap.resolution_mode,
-                cap.attack_bonus, cap.attack_kind, cap.damage_dice_count, cap.damage_die_size,
-                cap.damage_modifier, cap.damage_type, cap.reach_feet, cap.range_feet,
-                cap.manual_rider, cap.manual_rider_text, cap.alternate_damage_json, cap.extra_damage_json, cap.source_kind, cap.source_ref,
-                cap.sort_order, cap.is_enabled, cap.created_at, cap.updated_at
-         FROM combat_action_profiles cap
-         WHERE cap.is_enabled = 1 AND (
-           cap.campaign_character_id IN (
-             SELECT campaign_character_id FROM tokens WHERE encounter_id = ? AND campaign_character_id IS NOT NULL
-           ) OR cap.creature_catalog_id IN (
-             SELECT catalog_creature_id FROM tokens WHERE encounter_id = ? AND catalog_creature_id IS NOT NULL
-           )
-         )
-         ORDER BY cap.sort_order, cap.name, cap.id LIMIT 200`,
-      ).bind(encounter!.id, encounter!.id).all<CombatActionProfileRow>();
-  const rollRows = await env.DB.prepare(
-        `SELECT r.*, p.name AS participant_name FROM combat_rolls r
-         JOIN participants p ON p.id = r.participant_id
-         WHERE r.encounter_id = ? ORDER BY r.created_at DESC, r.id DESC LIMIT 100`,
-      ).bind(encounter!.id).all<CombatRollRow & { participant_name: string }>();
-  const proposalRows = await env.DB.prepare(
-        `SELECT dp.id, dp.encounter_id, dp.roll_id, dp.target_token_id, dp.status,
-                dp.rolled_damage, dp.final_damage, dp.adjudication_method,
-                dp.adjudicated_by_participant_id, dp.adjudication_note,
-                dp.history_action_id, dp.created_at, dp.resolved_at,
-                CASE WHEN json_extract(a.payload_json, '$.concentrationCheckRequired') = 1
-                  THEN 1 ELSE 0 END AS concentration_check_required
-         FROM damage_proposals dp
-         LEFT JOIN actions a ON a.id = dp.history_action_id AND a.encounter_id = dp.encounter_id
-         WHERE dp.encounter_id = ?
-         ORDER BY dp.created_at DESC, dp.id DESC LIMIT 100`,
-      ).bind(encounter!.id).all<DamageProposalRow & { concentration_check_required: number }>();
-  const proposalByRollId = new Map(proposalRows.results.map((proposal) => [proposal.roll_id, proposal]));
-  const projectedRollRows = viewer ? rollRows.results.filter((row) => combatRollDisclosure({
+  const proposalByRollId = new Map(proposalRows.map((proposal) => [proposal.roll_id, proposal]));
+  const projectedRollRows = rollRows.filter((row) => combatRollDisclosure({
     dmPrivate: Boolean(row.dm_private),
     viewerRole: viewer.role,
     outcomeReleased: row.outcome_released_at !== null,
     proposalStatus: proposalByRollId.get(row.id)?.status ?? null,
-  }).includeRoll) : [];
-  const projectedRollIds = new Set(projectedRollRows.map((roll) => roll.id));
-  const allowedActionOwners = new Set(visibleTokens.filter((token) => viewer?.role === "dm" || viewerControls(token)).flatMap((token) => [
-    token.campaign_character_id ? `character:${token.campaign_character_id}` : "",
-    token.catalog_creature_id ? `creature:${token.catalog_creature_id}` : "",
-  ]).filter(Boolean));
-  const combatActions = actionRows.results.flatMap((row) => {
+  }).includeRoll);
+  const controlled = visibleTokens.filter(viewerControls);
+  const allowedActionOwners = new Set(controlled.flatMap((token) => [
+    token.campaign_character_id && `character:${token.campaign_character_id}`,
+    token.catalog_creature_id && `creature:${token.catalog_creature_id}`,
+  ]));
+  const byCharacter = indexRowsByKey(visibleTokens, (token) => token.campaign_character_id);
+  const byCreature = indexRowsByKey(visibleTokens, (token) => token.catalog_creature_id);
+  const combatActions = actionRows.flatMap((row) => {
     const action = combatActionFromRow(row);
-    return action && allowedActionOwners.has(`${action.ownerType}:${action.ownerId}`) ? [{
-      ...action,
-      applicableTokenIds: visibleTokens.filter((token) => action.ownerType === "character"
-        ? token.campaign_character_id === action.ownerId
-        : token.catalog_creature_id === action.ownerId).map((token) => token.id),
-    }] : [];
+    if (!action || !allowedActionOwners.has(`${action.ownerType}:${action.ownerId}`)) return [];
+    const owners = action.ownerType === "character" ? byCharacter : byCreature;
+    return [{ ...action, applicableTokenIds: (owners.get(action.ownerId) ?? []).map((token) => token.id) }];
   });
   const combatRolls = projectedRollRows.flatMap((row) => {
     const target = tokenById.get(row.target_token_id);
-    if (!viewer || !target) return [];
+    if (!target) return [];
     const roll = sharedCombatRollFromRow(row, viewer.id, viewer.role);
     if (!roll) return [];
     const proposal = proposalByRollId.get(row.id) ?? null;
@@ -1955,10 +1744,10 @@ async function encounterState(
     return [{ ...roll, damageDice: damage.damageDice, damageTotal: damage.damageTotal }];
   });
   const projectedRollRowById = new Map(projectedRollRows.map((row) => [row.id, row]));
-  const damageProposals = proposalRows.results.filter((row) => {
-    if (!projectedRollIds.has(row.roll_id)) return false;
+  const damageProposals = proposalRows.filter((row) => {
     const roll = projectedRollRowById.get(row.roll_id);
-    return Boolean(viewer && combatRollDisclosure({
+    if (!roll) return false;
+    return Boolean(combatRollDisclosure({
       dmPrivate: Boolean(roll?.dm_private),
       viewerRole: viewer.role,
       outcomeReleased: roll?.outcome_released_at !== null,
@@ -1967,31 +1756,16 @@ async function encounterState(
   }).map((row) => {
     const target = tokenById.get(row.target_token_id);
     const roll = projectedRollRowById.get(row.roll_id);
-    if (roll?.dm_private && viewer?.role !== "dm") {
-      const adjudication = projectDamageAdjudication({
-        status: row.status,
-        adjudicationMethod: isDamageAdjudication(row.adjudication_method) ? row.adjudication_method : null,
-        adjudicationNote: row.adjudication_note,
-        canSeePrivateAdjudication: false,
-      });
-      return {
-        id: row.id,
-        rollId: row.roll_id,
-        targetTokenId: row.target_token_id,
-        ...adjudication,
-        rolledDamage: row.final_damage,
-        finalDamage: row.final_damage,
-        concentrationCheckRequired: Boolean(row.concentration_check_required),
-        createdAt: row.created_at,
-        resolvedAt: row.resolved_at,
-      };
-    }
-    const damage = projectCombatDamageValues({
+    // Everyone receives the DM's released total, even spectators. The raw
+    // roll and the adjudication remain private.
+    const damage = roll?.dm_private && !dm ? {
+      proposalRolledDamage: row.final_damage, proposalFinalDamage: row.final_damage,
+    } : projectCombatDamageValues({
       damageDice: [],
       rolledDamage: row.rolled_damage,
       finalDamage: row.final_damage,
       proposalStatus: row.status,
-      canSeePrivateAdjudication: viewer?.role === "dm",
+      canSeePrivateAdjudication: dm,
       canSeeRolledDamage: true,
       controlsTarget: Boolean(target && viewerControls(target)),
     });
@@ -1999,7 +1773,7 @@ async function encounterState(
       status: row.status,
       adjudicationMethod: isDamageAdjudication(row.adjudication_method) ? row.adjudication_method : null,
       adjudicationNote: row.adjudication_note,
-      canSeePrivateAdjudication: viewer?.role === "dm",
+      canSeePrivateAdjudication: dm,
     });
     return {
       id: row.id,
@@ -2013,36 +1787,30 @@ async function encounterState(
       resolvedAt: row.resolved_at,
     };
   });
-  const dm = viewer?.role === "dm";
-  const controlled = visibleTokens.filter(t => dm || viewerControls(t));
-  const [table, journal] = await Promise.all([
-    readTable(env.DB, encounter!.campaign_id),
-    readTableJournal(env.DB, encounter!.id, encounter!.campaign_id),
-  ]);
   const projectedState: EncounterState = {
     table,
     journal: projectJournal(journal, dm, new Set(controlled.map(t => t.id)), new Set(visibleTokens.map(t => t.id))),
     encounter: {
-      code: encounter!.code,
-      name: encounter!.name,
-      dmBriefing: viewer?.role === "dm" ? encounter!.dm_briefing : null,
-      version: encounter!.version,
-      status: encounter!.status,
+      code: encounter.code,
+      name: encounter.name,
+      dmBriefing: dm ? encounter.dm_briefing : null,
+      version: encounter.version,
+      status: encounter.status,
       mapPackage: mapPackageForViewer(activeMapPackage, viewer),
       mapDraft: draftMapPackage,
-      draftUpdatedAt: viewer?.role === "dm" ? encounter!.draft_updated_at : null,
-      currentRound: encounter!.current_round,
-      activeInitiativeOrder: encounter!.active_initiative_order,
-      strictMovement: Boolean(encounter!.strict_movement),
+      draftUpdatedAt: dm ? encounter.draft_updated_at : null,
+      currentRound: encounter.current_round,
+      activeInitiativeOrder: encounter.active_initiative_order,
+      strictMovement: Boolean(encounter.strict_movement),
       fogVisibility,
-      updatedAt: encounter!.updated_at,
+      updatedAt: encounter.updated_at,
     },
-    grid: { width: encounter!.grid_width, height: encounter!.grid_height, feetPerCell: 5 },
-    viewer: viewer ? { id: viewer.id, role: viewer.role } : null,
+    grid: { width: encounter.grid_width, height: encounter.grid_height, feetPerCell: 5 },
+    viewer: { id: viewer.id, role: viewer.role },
     combatActions: [...combatActions, ...controlled.flatMap(encounterProfiles)],
     combatRolls,
     damageProposals,
-    spellConeHints: viewer?.role === "player" ? tokens.results.flatMap((token) => {
+    spellConeHints: viewer.role === "player" ? tokens.flatMap((token) => {
       if (!token.is_hidden || token.kind !== SPELL_EFFECT_KIND || token.art_asset !== SPELL_CONE_ART ||
           !pointVisibleToViewer(token, fogVisibility)) return [];
       const cone = readSpellCone(token.spell_cone_json);
@@ -2056,9 +1824,9 @@ async function encounterState(
     },
     tokens: visibleTokens.map((token) => {
       const controlledByViewer = viewerControls(token);
-      const canSeePrivateStats = viewer?.role === "dm" || controlledByViewer;
+      const canSeePrivateStats = dm || controlledByViewer;
       const hero = canSeePrivateStats && token.hero_json ? JSON.parse(token.hero_json) : undefined;
-      const sheetCharacter = characterControllers.results.find((row) => row.character_id === token.campaign_character_id);
+      const sheetCharacter = token.campaign_character_id ? controllerByCharacterId.get(token.campaign_character_id) : undefined;
       const cone = token.kind === SPELL_EFFECT_KIND && token.art_asset === SPELL_CONE_ART
         ? readSpellCone(token.spell_cone_json)
         : null;
@@ -2069,7 +1837,7 @@ async function encounterState(
         catalogCreatureId: canSeePrivateStats ? token.catalog_creature_id ?? undefined : undefined,
         campaignCharacterId: canSeePrivateStats ? token.campaign_character_id ?? null : null,
         beyond20CharacterId: canSeePrivateStats ? sheetCharacter?.beyond20_character_id ?? null : null,
-        canSyncBeyond20: Boolean(sheetCharacter && viewer?.identity_id === sheetCharacter.identity_id && !token.summoner_token_id),
+        canSyncBeyond20: Boolean(sheetCharacter && viewer.identity_id === sheetCharacter.identity_id && !token.summoner_token_id),
         name: token.name,
         x: token.x,
         y: token.y,
@@ -2085,11 +1853,11 @@ async function encounterState(
         hp: canSeePrivateStats ? token.hp : null,
         maxHp: canSeePrivateStats ? token.max_hp : null,
         temporaryHp: canSeePrivateStats ? token.temporary_hp : null,
-        healthState: coarseHealth(token.hp, token.max_hp),
+        healthState: healthBand(token.hp, token.max_hp),
         hidden: Boolean(token.is_hidden),
         ...(cone ? {
           spellCone: { rangeFeet: cone.rangeFeet, angleDegrees: cone.angleDegrees, directionDegrees: cone.directionDegrees },
-          ...(viewer?.role === "dm" ? { spellConeDirectionHint: Boolean(cone.directionHint) } : {}),
+          ...(dm ? { spellConeDirectionHint: Boolean(cone.directionHint) } : {}),
         } : {}),
         summonerTokenId: token.summoner_token_id,
         initiative: token.initiative,
@@ -2111,21 +1879,21 @@ async function encounterState(
             reminderTiming: effect.reminder_timing,
             due:
               effect.expires_round !== null &&
-              effect.expires_round <= encounter!.current_round,
+              effect.expires_round <= encounter.current_round,
           })),
         controller: { name: controller(token).name },
         controlledByViewer,
       };
     }),
-    annotations: annotations.results.filter((annotation) =>
+    annotations: annotations.filter((annotation) =>
       annotationGeometryIsBounded({
         type: annotation.annotation_type,
         x: annotation.x,
         y: annotation.y,
         x2: annotation.x2,
         y2: annotation.y2,
-      }, encounter!.grid_width, encounter!.grid_height) &&
-      (viewer?.role === "dm" || pointVisibleToViewer(annotation, fogVisibility)),
+      }, encounter.grid_width, encounter.grid_height) &&
+      (dm || pointVisibleToViewer(annotation, fogVisibility)),
     ).map((annotation) => ({
       id: annotation.id,
       type: annotation.annotation_type,
@@ -2138,7 +1906,7 @@ async function encounterState(
       createdBy: annotation.created_by,
       expiresAt: annotation.expires_at,
     })),
-    chatMessages: recentChatMessages.results
+    chatMessages: recentChatMessages
       .filter((message) => chatMessageVisibleToViewer({
         senderName: message.sender_name,
         recipientName: message.recipient_name,
@@ -2161,7 +1929,7 @@ async function encounterState(
         } : null,
         createdAt: message.created_at,
       })),
-    handouts: handouts.results.map((handout) => ({
+    handouts: handouts.map((handout) => ({
       id: handout.id,
       title: handout.title,
       width: handout.width,
@@ -2172,8 +1940,8 @@ async function encounterState(
       createdAt: handout.created_at,
       updatedAt: handout.updated_at,
     })),
-    mapImages: viewer?.role === "dm"
-      ? mapImageRows.results.flatMap((row) => {
+    mapImages: dm
+      ? mapImageRows.flatMap((row) => {
           const image = mapImageFromRow(row);
           return image ? [image] : [];
         })
@@ -2186,80 +1954,42 @@ async function encounterState(
   if (telemetry) {
     telemetry.projection = {
       durationMs: Math.max(0, performance.now() - projectionStartedAt),
-      collectionReads: 6 + (viewer ? 2 : 0) + (viewer?.role === "dm" ? 1 : 0),
+      collectionReads: 8 + (dm ? 1 : 0),
       rows: {
-        tokens: tokens.results.length,
-        effects: effects.results.length,
-        annotations: annotations.results.length,
-        chatMessages: recentChatMessages.results.length,
-        handouts: handouts.results.length,
-        mapImages: mapImageRows.results.length,
+        tokens: tokens.length,
+        effects: effects.length,
+        annotations: annotations.length,
+        chatMessages: recentChatMessages.length,
+        handouts: handouts.length,
+        mapImages: mapImageRows.length,
       },
     };
   }
   return projectedState;
 }
 
-const REVERSIBLE_ACTION_TYPES = new Set([
-  "token_moved",
-  "hp_changed",
-  "initiative_set",
-  "initiative_group_set",
-  "effect_added",
-  "effect_removed",
-  "annotation_added",
-  "annotation_removed",
-  "annotations_cleared",
-  "token_created",
-  "spell_effect_dismissed",
-  "token_deleted",
-  "token_updated",
-]);
-
-async function historyStacks(
-  env: Env,
-  encounterId: string,
-  participantId: string,
-): Promise<{ undo: ActionRow[]; redo: ActionRow[] }> {
-  const rows = await env.DB.prepare(
-    `SELECT id, action_type, payload_json, created_at FROM actions
-     WHERE encounter_id = ? AND participant_id = ?
-     ORDER BY created_at DESC, id DESC LIMIT 200`,
-  )
-    .bind(encounterId, participantId)
-    .all<ActionRow>();
-  const eligibleRows = rows.results.filter((row) => isReversibleHistoryRow(row, REVERSIBLE_ACTION_TYPES));
-  const actions = new Map(eligibleRows.filter((row) => REVERSIBLE_ACTION_TYPES.has(row.action_type)).map((row) => [row.id, row]));
-  const { undoIds, redoIds } = deriveHistoryActionIds([...eligibleRows].reverse(), REVERSIBLE_ACTION_TYPES);
-  return {
-    undo: undoIds.slice(0, 10).map((id) => actions.get(id)!).filter(Boolean),
-    redo: redoIds.slice(0, 10).map((id) => actions.get(id)!).filter(Boolean),
-  };
-}
-
-async function handleStatePoll(
+async function handleStateRead(
   request: Request,
   env: Env,
   code: string,
   telemetry: ApiRequestTelemetry,
+  poll: boolean,
 ): Promise<Response> {
-  const requestedVersion = Number(new URL(request.url).searchParams.get("since"));
-  const lastVersion = Number.isFinite(requestedVersion) ? requestedVersion : 0;
-  const encounter = await findEncounter(env, code);
+  const { encounter, participant: viewer } = await encounterSession(request, env, code);
   if (!encounter) return json({ error: "Encounter not found." }, { status: 404 });
-  const viewer = await participantFromHeaders(request, env, encounter.id);
   if (!viewer) return json({ error: "Participant session is required." }, { status: 401 });
   const rateLimited = await enforceRateLimit(
     request,
     env,
-    `state-poll:${encounter.id}:session`,
+    `${poll ? "state-poll" : "state"}:${encounter.id}:session`,
     RATE_LIMIT_POLICIES.authenticatedProjection,
     viewer.id,
   );
   if (rateLimited) return rateLimited;
   // Version equality is authoritative: avoid loading tokens, effects, map
   // packages, chat, and dynamic sight polygons for an unchanged idle poll.
-  if (encounter.version === lastVersion) {
+  const since = poll ? Number(new URL(request.url).searchParams.get("since")) : null;
+  if (poll && encounter.version === (Number.isFinite(since) ? since : 0)) {
     return new Response(null, {
       status: 204,
       headers: { "cache-control": "no-store" },
@@ -2278,19 +2008,15 @@ async function canControlToken(
 ): Promise<boolean> {
   if (participant.role === "dm") return true;
   if (token.kind === SPELL_EFFECT_KIND && token.is_hidden) return false;
-  let current = token;
+  let current: Pick<TokenRow, "id" | "summoner_token_id" | "campaign_character_id"> = token;
   const visited = new Set<string>();
   while (current.summoner_token_id && !visited.has(current.id)) {
     visited.add(current.id);
     const summoner = await env.DB.prepare(
-      `SELECT id, name, x, y, art_asset, kind, size, speed, fly_speed, swim_speed,
-              climb_speed, burrow_speed, armor_class, hp, max_hp, temporary_hp, catalog_creature_id, is_hidden,
-              summoner_token_id, campaign_character_id, initiative, initiative_order, turn_complete,
-              movement_used, owner_participant_id, owner_name, initiative_group_id
-       FROM tokens WHERE id = ? AND encounter_id = ?`,
+      `SELECT id, summoner_token_id, campaign_character_id FROM tokens WHERE id = ? AND encounter_id = ?`,
     )
       .bind(current.summoner_token_id, encounterId)
-      .first<TokenRow>();
+      .first<typeof current>();
     if (!summoner) return false;
     current = summoner;
   }
@@ -2334,7 +2060,7 @@ async function handleCommand(
     : null;
   const activeMapPackage = activeMapImage && activeMapSetup
     ? hydrateMapPackage(activeMapImage, activeMapSetup)
-    : legacyMapPackage(encounter.map_package_json);
+    : readMapPackage(encounter.map_package_json);
   const state = () => encounterState(env, code, participant, telemetry);
   const commandEncounter = {
     id: encounter.id,
@@ -2543,34 +2269,11 @@ async function handleApi(
   await ensureSchema(env);
   const expectedMethod = action === "state" || action === "events" ? "GET" : "POST";
   if (request.method !== expectedMethod) {
-    return json(
-      { error: "Method not allowed." },
-      { status: 405, headers: { allow: expectedMethod } },
-    );
+    return methodNotAllowed(expectedMethod);
   }
 
-  if (action === "state") {
-    const encounter = await findEncounter(env, code);
-    const viewer = encounter
-      ? await participantFromHeaders(request, env, encounter.id)
-      : null;
-    if (!encounter) return json({ error: "Encounter not found." }, { status: 404 });
-    if (!viewer) return json({ error: "Participant session is required." }, { status: 401 });
-    const rateLimited = await enforceRateLimit(
-      request,
-      env,
-      `state:${encounter.id}:session`,
-      RATE_LIMIT_POLICIES.authenticatedProjection,
-      viewer.id,
-    );
-    if (rateLimited) return rateLimited;
-    const state = await encounterState(env, code, viewer, telemetry);
-    return state
-      ? json(state)
-      : json({ error: "Encounter not found." }, { status: 404 });
-  }
-  if (action === "events") {
-    return handleStatePoll(request, env, code, telemetry);
+  if (action === "state" || action === "events") {
+    return handleStateRead(request, env, code, telemetry, action === "events");
   }
 
   const encounter = await findEncounter(env, code);
@@ -2588,7 +2291,7 @@ async function handleApi(
   if (action === "join") {
     const authenticated = await authenticatedIdentity(request, env);
     if (!authenticated) return json({ error: "Sign in before entering an encounter." }, { status: 401 });
-    const requestedCampaignId = cleanParticipantId(body.campaignId);
+    const requestedCampaignId = cleanId(body.campaignId);
     if (requestedCampaignId && requestedCampaignId !== encounter.campaign_id) {
       return json({ error: "That encounter is not part of the selected campaign." }, { status: 403 });
     }
@@ -2667,8 +2370,8 @@ async function handleApi(
     });
   }
 
-  const participantId = cleanParticipantId(body.participantId);
-  const sessionSecret = cleanSessionSecret(body.sessionSecret);
+  const participantId = cleanId(body.participantId);
+  const sessionSecret = cleanId(body.sessionSecret);
   if (!participantId || !sessionSecret) {
     return json({ error: "Participant session is required." }, { status: 401 });
   }
@@ -2677,7 +2380,7 @@ async function handleApi(
      WHERE id = ? AND encounter_id = ? AND session_secret = ?
        AND (qa_persona IS NULL OR last_seen_at > ?)`,
   )
-    .bind(participantId, encounter.id, sessionSecret, now - 2 * 60 * 60 * 1_000)
+    .bind(participantId, encounter.id, sessionSecret, now - QA_SESSION_TTL_MS)
     .first<ParticipantRow>();
   if (!participant) {
     return json({ error: "Participant session is invalid." }, { status: 401 });
@@ -2696,16 +2399,12 @@ async function handleApi(
     return handleCommand(env, code, encounter, participant, body, now, telemetry);
   }
 
-  const tokenId = cleanTokenId(body.tokenId);
+  const tokenId = cleanId(body.tokenId);
   if (!tokenId) {
     return json({ error: "Token is required." }, { status: 400 });
   }
   const token = await env.DB.prepare(
-    `SELECT id, name, x, y, art_asset, kind, size, speed, fly_speed, swim_speed,
-            climb_speed, burrow_speed, armor_class, hp, max_hp, temporary_hp, catalog_creature_id, is_hidden,
-            summoner_token_id, campaign_character_id, initiative, initiative_order, turn_complete,
-            movement_used, altitude, movement_origin_x, movement_origin_y, owner_participant_id, owner_name
-     FROM tokens WHERE id = ? AND encounter_id = ?`,
+    `SELECT ${TOKEN_COLUMNS} FROM tokens WHERE id = ? AND encounter_id = ?`,
   )
     .bind(tokenId, encounter.id)
     .first<TokenRow>();
@@ -2958,7 +2657,7 @@ const worker = {
 
     if (url.pathname.startsWith(CATALOG_DISPLAY_ASSET_PREFIX)) {
       const key = url.pathname.slice(CATALOG_DISPLAY_ASSET_PREFIX.length);
-      return handleCreatureDisplayAsset(request, env, key);
+      return handleCreatureDisplayAsset(env, key);
     }
 
     if (url.pathname.startsWith("/creature-assets/")) {
@@ -2975,7 +2674,7 @@ const worker = {
     if (handoutMatch) {
       ctx.waitUntil(reconcileStorageLifecycle(env.DB, env.MAP_ASSETS).catch(() => undefined));
       try {
-        const code = cleanCode(handoutMatch[1]);
+        const code = codeFromPath(handoutMatch[1]);
         const handoutId = handoutMatch[2];
         const variant = handoutMatch[3];
         if (!handoutId) return await handleHandoutUpload(request, env, code);
@@ -2995,7 +2694,7 @@ const worker = {
         const response = await handleApi(
           request,
           env,
-          cleanCode(apiMatch[1]),
+          codeFromPath(apiMatch[1]),
           apiMatch[2],
           telemetry,
         );

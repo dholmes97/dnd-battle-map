@@ -62,13 +62,24 @@ export function createD1MutationUnitOfWork(db: D1Database): MutationUnitOfWork {
     const statements: D1PreparedStatement[] = [];
     const operationId = crypto.randomUUID();
     const bumpVersion = input.bumpVersion !== false;
+    const movedToken = input.actionType === "token_moved" && bumpVersion && input.participantId
+      ? input.actionPayload?.tokenId : null;
+    // A simultaneous move of a different token leaves this move's inputs intact.
+    // Accept only one intervening version, proven by its server-stamped action.
+    const independentMove = movedToken ? `OR (version = ? + 1 AND EXISTS (
+      SELECT 1 FROM actions a WHERE a.encounter_id = encounters.id
+        AND a.action_type = 'token_moved'
+        AND json_extract(a.payload_json, '$.encounterVersion') = encounters.version
+        AND json_extract(a.payload_json, '$.tokenId') <> ?
+    ))` : "";
     if (input.expectedVersion !== undefined && input.expectedVersion !== null) {
       statements.push(db.prepare(
         `INSERT INTO mutation_assertions (operation_id, valid, created_at)
          SELECT ?, CASE WHEN EXISTS (
-           SELECT 1 FROM encounters WHERE id = ? AND version = ?
+           SELECT 1 FROM encounters WHERE id = ? AND (version = ? ${independentMove})
          ) THEN 1 ELSE 0 END, ?`,
-      ).bind(operationId, input.encounterId, input.expectedVersion, input.now));
+      ).bind(operationId, input.encounterId, input.expectedVersion,
+        ...(movedToken ? [input.expectedVersion, movedToken] : []), input.now));
     }
     statements.push(...pending);
     if (bumpVersion) {
@@ -88,13 +99,16 @@ export function createD1MutationUnitOfWork(db: D1Database): MutationUnitOfWork {
       statements.push(db.prepare(
         `INSERT INTO actions
          (id, encounter_id, participant_id, action_type, payload_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ${movedToken
+           ? "json_set(?, '$.encounterVersion', (SELECT version FROM encounters WHERE id = ?))"
+           : "?"}, ?)`,
       ).bind(
         input.actionId ?? crypto.randomUUID(),
         input.encounterId,
         input.participantId,
         input.actionType,
         JSON.stringify(input.actionPayload ?? {}),
+        ...(movedToken ? [input.encounterId] : []),
         input.now,
       ));
     }

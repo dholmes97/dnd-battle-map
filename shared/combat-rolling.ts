@@ -84,21 +84,14 @@ export type CombatActionProfile = CombatActionValues & {
   sortOrder: number;
 };
 
-export type AttackResolution = {
+export type AttackRollResolution = {
   attackDice: number[];
   keptD20: number;
   attackBonus: number;
   blessDie: number | null;
   attackTotal: number;
   outcome: "miss" | "hit" | "critical" | "needs-ac";
-  damageDice: number[];
-  damageModifier: number;
-  damageTotal: number;
 };
-
-export type AttackRollResolution = Pick<AttackResolution,
-  "attackDice" | "keptD20" | "attackBonus" | "blessDie" | "attackTotal" | "outcome"
->;
 
 export type DamageAdjudication = "apply" | "resistant" | "vulnerable" | "immune" | "adjust" | "reject" | "cancel";
 export type DamageProposalStatus = "pending" | "applied" | "adjusted" | "immune" | "rejected" | "cancelled";
@@ -275,29 +268,6 @@ export function resolveAttackRoll(input: {
   };
 }
 
-export function resolveAttack(input: {
-  rollMode: RollMode;
-  attackDice: readonly number[];
-  attackBonus: number;
-  blessDie?: number | null;
-  targetArmorClass: number | null;
-  damageFormula: DiceFormula;
-  damageDice: readonly number[];
-}): AttackResolution | null {
-  const attack = resolveAttackRoll(input);
-  if (!attack) return null;
-  const critical = attack.keptD20 === 20;
-  const expectedDamageDice = damageDiceCount(input.damageFormula, critical);
-  if (!validDiceFormula(input.damageFormula) || input.damageDice.length !== expectedDamageDice ||
-      input.damageDice.some((die) => !integerBetween(die, 1, input.damageFormula.sides))) return null;
-  const damageTotal = Math.max(0, input.damageDice.reduce((sum, die) => sum + die, 0) + input.damageFormula.modifier);
-  return {
-    ...attack,
-    damageDice: [...input.damageDice],
-    damageModifier: input.damageFormula.modifier,
-    damageTotal,
-  };
-}
 
 export function adjudicatedDamage(input: {
   rolledDamage: number;
@@ -397,9 +367,6 @@ export function validateDiceFormula(value: unknown): DiceFormula | null {
   return { count, sides: sides as SupportedDieSides, modifier };
 }
 
-export function validDiceFormula(value: DiceFormula): boolean {
-  return validateDiceFormula(value) !== null;
-}
 
 export function formatDiceFormula(formula: DiceFormula): string {
   if (formula.count === 0) return String(formula.modifier);

@@ -20,11 +20,17 @@ export function distanceToSegment(point: MapPoint, start: MapPoint, end: MapPoin
 }
 
 export function drawingAtPoint(annotations: SharedAnnotation[], point: MapPoint, tolerance: number): SharedAnnotation | null {
-  return annotations
-    .filter((annotation): annotation is SharedAnnotation & { x2: number; y2: number } => annotation.type === "drawing" && annotation.x2 !== null && annotation.y2 !== null)
-    .map((annotation) => ({ annotation, distance: distanceToSegment(point, annotation, { x: annotation.x2, y: annotation.y2 }) }))
-    .filter(({ distance }) => distance <= tolerance)
-    .sort((a, b) => a.distance - b.distance)[0]?.annotation ?? null;
+  let closest: SharedAnnotation | null = null;
+  let best = Infinity;
+  for (const line of annotations) {
+    if (line.type !== "drawing" || line.x2 === null || line.y2 === null) continue;
+    const distance = distanceToSegment(point, line, { x: line.x2, y: line.y2 });
+    if (distance <= tolerance && distance < best) {
+      closest = line;
+      best = distance;
+    }
+  }
+  return closest;
 }
 
 export function clampMapPoint(grid: MapGrid, point: MapPoint, radius = 0.5): MapPoint {

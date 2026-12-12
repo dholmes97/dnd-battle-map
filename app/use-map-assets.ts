@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from "react";
 import { drawMap, type BattleMapViewport, type PlacementPreview, type SpellPlacementPreview, type TokenPreview } from "@/app/battle-map-renderer";
 import type { EncounterState, ParticipantSession } from "@/shared/contracts";
 import { mapSceneContentKey } from "@/shared/battle-map-policies";
@@ -8,11 +8,6 @@ import { battleMapAnimationIsActive } from "@/shared/battle-map-animation";
 import { isSpellShapeArt } from "@/shared/spell-effects";
 
 type RenderedMapScene = { mapId: string; image: HTMLImageElement };
-
-function release(scene: RenderedMapScene | null): void {
-  if (!scene) return;
-  scene.image.src = "";
-}
 
 export function useMapAssets({ active, state, participant, preview, spellHandlesTokenId, placementPreview, spellPlacementPreview, dragOrigin, viewport, selectedTokenId, selectedMapNoteId, gridOpacity, showColoredTokenCenters, showHealthRings, sharedFogPreview, selectedSharedFogVertex, keyboardCursor, pingStartedAtRef, canvasRef }: {
   active: boolean;
@@ -40,7 +35,10 @@ export function useMapAssets({ active, state, participant, preview, spellHandles
   const tokenArtRef = useRef(tokenArt);
   const loadingTokenArtRef = useRef(new Map<string, Promise<HTMLImageElement | null>>());
   const wantedTokenArtAssetsRef = useRef(new Set<string>());
-  const mapSceneKey = mapSceneContentKey(state?.encounter.mapPackage ?? null);
+  const map = state?.encounter.mapPackage;
+  const mapSceneKey = useMemo(() => mapSceneContentKey(map ?? null), [map]);
+  const mapId = map?.id;
+  const assetUrl = map?.visual.assetUrl;
   const placementArtCandidate = placementPreview?.creature.artAsset ?? spellPlacementPreview?.spell.artAsset ?? null;
   const placementArtAsset = isSpellShapeArt(placementArtCandidate) ? null : placementArtCandidate;
   const tokenArtAssets = useMemo(() => [...new Set([
@@ -52,21 +50,19 @@ export function useMapAssets({ active, state, participant, preview, spellHandles
   useEffect(() => { tokenArtRef.current = tokenArt; }, [tokenArt]);
 
   useEffect(() => {
-    const mapPackage = state?.encounter.mapPackage;
-    if (!mapPackage) { const timer = window.setTimeout(() => setRenderedMapScene((current) => { release(current); return null; }), 0); return () => window.clearTimeout(timer); }
-    let disposed = false;
-    let loadedImage: HTMLImageElement | null = null;
-    void new Promise<[string, HTMLImageElement] | null>((resolve) => { const image = new Image(); image.onload = () => resolve([mapPackage.visual.assetUrl, image]); image.onerror = () => resolve(null); image.src = mapPackage.visual.assetUrl; }).then((entry) => {
-      if (disposed) { if (entry) entry[1].src = ""; return; }
-      if (!entry) { setRenderedMapScene((current) => { release(current); return null; }); return; }
-      loadedImage = entry[1];
-      setRenderedMapScene((current) => { release(current); return { mapId: mapPackage.id, image: entry[1] }; });
-    });
-    return () => { disposed = true; if (loadedImage) loadedImage.src = ""; };
-    // mapSceneKey is the stable content fingerprint. Encounter response object
-    // identity must not reload the unchanged full-resolution scene asset.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapSceneKey]);
+    if (!mapId || !assetUrl) {
+      const timer = window.setTimeout(() => setRenderedMapScene(null), 0);
+      return () => window.clearTimeout(timer);
+    }
+    const image = new Image();
+    image.onload = () => setRenderedMapScene({ mapId, image });
+    image.onerror = () => setRenderedMapScene(null);
+    image.src = assetUrl;
+    return () => {
+      image.onload = image.onerror = null;
+      image.src = "";
+    };
+  }, [mapSceneKey, mapId, assetUrl]);
 
   useEffect(() => {
     const wantedAssets = new Set(tokenArtAssets);
@@ -133,32 +129,46 @@ export function useMapAssets({ active, state, participant, preview, spellHandles
   }, [canvasRef, spellHandlesTokenId, dragOrigin, gridOpacity, keyboardCursor, participant, pingStartedAtRef, placementPreview, preview, renderedMapScene, selectedMapNoteId, selectedSharedFogVertex, selectedTokenId, sharedFogPreview, showColoredTokenCenters, showHealthRings, spellPlacementPreview, state, tokenArt, viewport]);
 
   useEffect(() => {
-    if (!active) return;
-    redraw();
+    if (active) redraw();
+  }, [active, redraw]);
+
+  // Keep the observer attached through live updates and pointer movement.
+  const paintLatest = useEffectEvent(() => redraw());
+  const mapOpen = active && Boolean(state && participant);
+  useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!mapOpen || !canvas) return;
     let frameId = 0;
     const observer = new ResizeObserver(() => {
       window.cancelAnimationFrame(frameId);
-      frameId = window.requestAnimationFrame(() => redraw());
+      frameId = window.requestAnimationFrame(() => paintLatest());
     });
     observer.observe(canvas.parentElement ?? canvas);
     return () => { observer.disconnect(); window.cancelAnimationFrame(frameId); };
-  }, [active, canvasRef, redraw]);
+  }, [mapOpen, canvasRef]);
   useEffect(() => {
-    const animationIsActive = (now: number) => Boolean(state && battleMapAnimationIsActive({
+    if (!mapOpen || !state || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const animate = () => battleMapAnimationIsActive({
       annotations: state.annotations,
       tokens: state.tokens,
       pingStartedAt: pingStartedAtRef.current,
       spellPlacementArt: spellPlacementPreview?.spell.artAsset ?? null,
-      now,
-    }));
-    if (!animationIsActive(Date.now())) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { redraw(); return; }
-    let frameId = 0; let lastPaint = 0;
-    const animate = (now: number) => { if (now - lastPaint >= 1000 / 24) { redraw(Date.now()); lastPaint = now; } if (animationIsActive(Date.now())) frameId = requestAnimationFrame(animate); };
-    frameId = requestAnimationFrame(animate); return () => cancelAnimationFrame(frameId);
-  }, [pingStartedAtRef, redraw, spellPlacementPreview, state]);
+      now: Date.now(),
+    });
+    if (!animate()) return;
+    let frameId = 0;
+    let lastPaint = 0;
+    const frame = (now: number) => {
+      if (now - lastPaint >= 1000 / 24) {
+        paintLatest();
+        lastPaint = now;
+        if (!animate()) return;
+      }
+      frameId = requestAnimationFrame(frame);
+    };
+    frameId = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(frameId);
+  }, [mapOpen, pingStartedAtRef, spellPlacementPreview?.spell.artAsset, state]);
 
   return { renderedMapScene, tokenArt };
 }

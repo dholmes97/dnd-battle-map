@@ -1,22 +1,14 @@
+import { manifest as baseManifest } from "./fixtures/provisioning.mjs";
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
-import { Miniflare } from "miniflare";
+import { withDatabase } from "./fixtures/d1.mjs";
 
 import { handleScenarioProvisioningApi } from "../worker/scenario-provisioning-api.ts";
 
 const token = "test-scenario-provisioning-token-000001";
 
 test("mail provenance API prevents an allowlisted self-reply from becoming a scenario revision", async () => {
-  const miniflare = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2026-05-22",
-    d1Databases: ["DB"],
-  });
-  try {
-    const db = await miniflare.getD1Database("DB");
-    await applyMigrations(db);
+  await withDatabase(async (db) => {
     const environment = {
       DB: db,
       SCENARIO_PROVISIONING_TOKEN: token,
@@ -82,21 +74,8 @@ test("mail provenance API prevents an allowlisted self-reply from becoming a sce
       environment,
     );
     assert.equal((await humanClassification.json()).classification.automationAuthored, false);
-  } finally {
-    await miniflare.dispose();
-  }
+  });
 });
-
-async function applyMigrations(db) {
-  const directory = new URL("../drizzle/", import.meta.url);
-  const migrations = (await readdir(directory)).filter((name) => /^\d{4}_.+\.sql$/.test(name)).sort();
-  for (const migration of migrations) {
-    const sql = await readFile(new URL(migration, directory), "utf8");
-    for (const statement of sql.split("--> statement-breakpoint").map((value) => value.trim()).filter(Boolean)) {
-      await db.prepare(statement).run();
-    }
-  }
-}
 
 function jsonRequest(url, body, method = "POST") {
   const serialized = JSON.stringify(body);
@@ -112,22 +91,9 @@ function jsonRequest(url, body, method = "POST") {
 }
 
 function manifest(overrides = {}) {
-  return {
-    version: 2, campaignId: "campaign-force-of-nature", expectedVersion: 7, expectedDraftUpdatedAt: null,
+  return baseManifest({
     idempotencyKey: "gmail-primary-dan-human-1",
-    revision: 1,
-    operation: "create",
     source: { provider: "gmail", mailboxKey: "primary", messageId: "dan-human-1", threadId: "self-thread", sender: "dholmes97@gmail.com" },
-    scenario: { name: "Sunken Chapel", briefing: "Briefing" },
-    settings: { strictMovement: false },
-    party: { include: true, sourceScenarioCode: "EMBER-KEEP", placements: [] },
-    map: {
-      id: "sunken-chapel-v1", assetId: "map-main", name: "Sunken Chapel", description: "Flooded chapel",
-      biome: "dungeon", mood: "torchlight", width: 24, height: 16,
-      fog: { mode: "off", sharedPolygon: [{ x: 0, y: 0 }, { x: 24, y: 0 }, { x: 24, y: 16 }, { x: 0, y: 16 }], walls: [], doors: [], circles: [] },
-      labels: [], notes: [],
-    },
-    handouts: [], creatures: [], assumptions: [], reviewWarnings: [],
     ...overrides,
-  };
+  });
 }

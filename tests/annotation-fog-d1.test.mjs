@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
-import { Miniflare } from "miniflare";
+import { withDatabase } from "./fixtures/d1.mjs";
 
 import { createD1AnnotationFogRepository } from "../worker/adapters/d1-annotation-fog-repository.ts";
 import { createD1MutationUnitOfWork } from "../worker/adapters/d1-mutation-unit-of-work.ts";
@@ -87,27 +86,4 @@ async function annotationIds(db, encounterId) {
     "SELECT id FROM annotations WHERE encounter_id = ? AND (id LIKE '%clear-test%' OR id = 'later-drawing') ORDER BY id",
   ).bind(encounterId).all();
   return rows.results.map(({ id }) => id);
-}
-
-async function withDatabase(run) {
-  const miniflare = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2026-05-22",
-    d1Databases: ["DB"],
-  });
-  try {
-    const db = await miniflare.getD1Database("DB");
-    const directory = new URL("../drizzle/", import.meta.url);
-    const migrations = (await readdir(directory)).filter((name) => /^\d{4}_.+\.sql$/.test(name)).sort();
-    for (const migration of migrations) {
-      const sql = await readFile(new URL(migration, directory), "utf8");
-      for (const statement of sql.split("--> statement-breakpoint").map((value) => value.trim()).filter(Boolean)) {
-        await db.prepare(statement).run();
-      }
-    }
-    await run(db);
-  } finally {
-    await miniflare.dispose();
-  }
 }

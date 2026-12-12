@@ -35,7 +35,7 @@ export type NewScenarioWrite = {
 export interface ScenarioMapRepository {
   renameScenario(encounterId: string, name: string, now: number): Promise<void>;
   countScenarios(campaignId: string): Promise<number>;
-  scenarioCodeExists(code: string): Promise<boolean>;
+  firstAvailableCode(codes: string[]): Promise<string | null>;
   listScenarioTokens(encounterId: string): Promise<TokenRow[]>;
   createScenario(input: NewScenarioWrite): Promise<void>;
   findMapImage(mapImageId: string): Promise<MapImage | null>;

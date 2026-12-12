@@ -1,3 +1,4 @@
+import { cleanCode, cleanText } from "./input.ts";
 import { MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN } from "./resource-limits.ts";
 import { defaultFogConfig } from "./fog-of-war.ts";
 import { cleanHandoutTitle } from "./handout-domain.ts";
@@ -148,7 +149,6 @@ export type ScenarioProvisioningManifestResult =
 const JOB_STATUS_SET: ReadonlySet<string> = new Set(SCENARIO_PROVISIONING_JOB_STATUSES);
 const BIOMES: ReadonlySet<string> = new Set(["forest", "dungeon", "cave", "ruins", "swamp", "desert", "tundra", "volcanic", "coast"]);
 const MOODS: ReadonlySet<string> = new Set(["daylight", "overcast", "moonlight", "torchlight"]);
-const ASSET_KINDS: ReadonlySet<string> = new Set(["map", "handout-display", "handout-thumbnail", "creature-original", "creature-thumbnail"]);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -157,22 +157,12 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function cleanText(value: unknown, maximum: number): string {
-  return typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, maximum) : "";
-}
-
 function cleanMultilineText(value: unknown, maximum: number): string {
   return typeof value === "string" ? value.trim().replace(/\r\n?/g, "\n").slice(0, maximum) : "";
 }
 
 function cleanId(value: unknown, maximum = 96): string {
   return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value) && value.length <= maximum ? value : "";
-}
-
-function cleanCode(value: unknown): string {
-  return typeof value === "string"
-    ? value.toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 24)
-    : "";
 }
 
 function finite(value: unknown, minimum: number, maximum: number): number | null {
@@ -575,10 +565,6 @@ export function isScenarioProvisioningJobStatus(value: unknown): value is Scenar
 export function scenarioProvisioningTransitionError(from: ScenarioProvisioningJobStatus, to: ScenarioProvisioningJobStatus): string | null {
   if (from === to) return null;
   return ALLOWED_TRANSITIONS[from].has(to) ? null : `A provisioning job cannot move from ${from} to ${to}.`;
-}
-
-export function isScenarioProvisioningAssetKind(value: unknown): value is ScenarioProvisioningAssetKind {
-  return typeof value === "string" && ASSET_KINDS.has(value);
 }
 
 export function inspectPng(bytes: Uint8Array): { width: number; height: number } | null {

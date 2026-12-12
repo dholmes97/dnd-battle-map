@@ -1,3 +1,5 @@
+import { json, methodNotAllowed } from "./http.ts";
+import { cleanId } from "../shared/input.ts";
 import {
   AUTH_OAUTH_STATE_DURATION_MS,
   AUTH_SESSION_COOKIE,
@@ -95,7 +97,7 @@ async function devLogin(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") return methodNotAllowed("POST");
   if (!isLocalAuthRequest(request)) return json({ error: "Development login is unavailable." }, { status: 404 });
   const body = await readBoundedJsonObject(request, API_JSON_BODY_MAX_BYTES);
-  const identityId = cleanIdentifier(body.identityId);
+  const identityId = cleanId(body.identityId);
   const row = await env.DB.prepare(
     `SELECT id, display_name, login_email, can_create_campaigns, can_use_qa_sessions, 0 AS last_seen_at
      FROM identities WHERE id = ? AND id NOT LIKE 'identity-combat-qa-%' LIMIT 1`,
@@ -364,10 +366,6 @@ function identityFromRow(row: AuthSessionRow): AuthenticatedIdentity {
   };
 }
 
-function cleanIdentifier(value: unknown): string {
-  return typeof value === "string" ? value.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64) : "";
-}
-
 function cleanProviderSubject(value: unknown): string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{1,255}$/.test(value) ? value : "";
 }
@@ -422,15 +420,4 @@ function decodeJwtPart(value: string): Record<string, unknown> | null {
     const parsed = JSON.parse(new TextDecoder().decode(bytes));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch { return null; }
-}
-
-function methodNotAllowed(allow: string): Response {
-  return json({ error: "Method not allowed." }, { status: 405, headers: { allow } });
-}
-
-function json(value: unknown, init: ResponseInit = {}): Response {
-  const headers = new Headers(init.headers);
-  headers.set("content-type", "application/json; charset=utf-8");
-  headers.set("cache-control", "no-store");
-  return new Response(JSON.stringify(value), { ...init, headers });
 }

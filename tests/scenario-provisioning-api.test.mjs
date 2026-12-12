@@ -1,3 +1,4 @@
+import { manifest } from "./fixtures/provisioning.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -29,7 +30,7 @@ test("provisioning API accepts only its dedicated bearer secret", async () => {
 
 test("provisioning API rejects a correctly signed manifest from another sender before storage", async () => {
   const response = await handleScenarioProvisioningApi(
-    request("http://localhost/api/scenario-provisioning/jobs", provisioningToken, manifest("attacker@example.com")),
+    request("http://localhost/api/scenario-provisioning/jobs", provisioningToken, manifest({ source: { ...manifest().source, sender: "attacker@example.com" } })),
     {
       SCENARIO_PROVISIONING_TOKEN: provisioningToken,
       SCENARIO_PROVISIONING_SENDERS: "kevin@example.com,dan@example.com",
@@ -46,24 +47,4 @@ function request(url, token, body) {
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "content-length": String(Buffer.byteLength(serialized)) },
     body: serialized,
   });
-}
-
-function manifest(sender = "kevin@example.com") {
-  return {
-    version: 2, campaignId: "campaign-force-of-nature", expectedVersion: 7, expectedDraftUpdatedAt: null,
-    idempotencyKey: "gmail-primary-message-1-revision-1",
-    revision: 1,
-    operation: "create",
-    source: { provider: "gmail", mailboxKey: "primary", messageId: "message-1", threadId: "thread-1", sender },
-    scenario: { name: "Sunken Chapel", briefing: "Briefing" },
-    settings: { strictMovement: false },
-    party: { include: true, sourceScenarioCode: "EMBER-KEEP", placements: [] },
-    map: {
-      id: "sunken-chapel-v1", assetId: "map-main", name: "Sunken Chapel", description: "Flooded chapel",
-      biome: "dungeon", mood: "torchlight", width: 24, height: 16,
-      fog: { mode: "off", sharedPolygon: [{ x: 0, y: 0 }, { x: 24, y: 0 }, { x: 24, y: 16 }, { x: 0, y: 16 }], walls: [], doors: [], circles: [] },
-      labels: [], notes: [],
-    },
-    handouts: [], creatures: [], assumptions: [], reviewWarnings: [],
-  };
 }

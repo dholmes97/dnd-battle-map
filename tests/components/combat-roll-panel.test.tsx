@@ -1,3 +1,4 @@
+import { createEncounter, createToken } from "../fixtures/encounter";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,15 +11,7 @@ import type { CombatActionProfile } from "@/shared/combat-rolling";
 import type { CommandPayload, EncounterState, ParticipantSession, SharedToken } from "@/shared/contracts";
 
 function token(id: string, overrides: Partial<SharedToken> = {}): SharedToken {
-  return {
-    id, name: id, artAsset: null, kind: "character", size: "medium", speed: 30,
-    flySpeed: null, swimSpeed: null, climbSpeed: null, burrowSpeed: null,
-    armorClass: 16, hp: 20, maxHp: 20, temporaryHp: 0, healthState: "unharmed",
-    hidden: false, summonerTokenId: null, initiative: 10, initiativeGroupId: null,
-    initiativeOrder: 0, turnComplete: false, altitude: 0, movementUsed: 0,
-    movementOrigin: null, effects: [], controller: { name: "Player" },
-    controlledByViewer: true, x: 2, y: 2, ...overrides,
-  };
+  return createToken({ id, name: id, hp: 20, maxHp: 20, initiative: 10, controller: { name: "Player" }, x: 2, y: 2, ...overrides });
 }
 
 const action: CombatActionProfile = {
@@ -31,11 +24,9 @@ const action: CombatActionProfile = {
 
 function state(actions: CombatActionProfile[] = [action]): EncounterState {
   return {
-    encounter: { code: "TEST", name: "Test", dmBriefing: null, version: 1, status: "active", mapPackage: null, mapDraft: null, draftUpdatedAt: null, currentRound: 1, activeInitiativeOrder: 0, strictMovement: false, fogVisibility: { mode: "off", polygons: [] }, updatedAt: 1 },
-    grid: { width: 20, height: 20, feetPerCell: 5 }, viewer: { id: "participant", role: "player" },
-    combatActions: actions, combatRolls: [], damageProposals: [],
-    undo: { available: 0, redoAvailable: 0, lastAction: null, nextRedoAction: null },
-    tokens: [], annotations: [], chatMessages: [], handouts: [], mapImages: [], availableArt: [],
+    ...createEncounter(player, [], { name: "Test" }),
+    grid: { width: 20, height: 20, feetPerCell: 5 },
+    combatActions: actions,
   };
 }
 

@@ -13,7 +13,7 @@ import {
   projectCombatDamageValues,
   projectCombatAttackDetails,
   projectDamageAdjudication,
-  resolveAttack,
+  resolveAttackRoll,
   transitionDamageWithTemporaryHp,
   validateCombatActionValues,
 } from "../shared/combat-rolling.ts";
@@ -50,30 +50,30 @@ test("typed extra damage is bounded, preserves modifiers and types, and stays pr
 });
 
 test("normal, advantage, disadvantage, and Bless resolve deterministically", () => {
-  const normal = resolveAttack({ rollMode: "normal", attackDice: [10], attackBonus: 4, targetArmorClass: 15, damageFormula: damage, damageDice: [6] });
+  const normal = resolveAttackRoll({ rollMode: "normal", attackDice: [10], attackBonus: 4, targetArmorClass: 15 });
   assert.equal(normal?.outcome, "miss");
-  const advantage = resolveAttack({ rollMode: "advantage", attackDice: [4, 16], attackBonus: 4, blessDie: 3, targetArmorClass: 22, damageFormula: damage, damageDice: [5] });
+  const advantage = resolveAttackRoll({ rollMode: "advantage", attackDice: [4, 16], attackBonus: 4, blessDie: 3, targetArmorClass: 22 });
   assert.deepEqual(advantage, {
     attackDice: [4, 16], keptD20: 16, attackBonus: 4, blessDie: 3, attackTotal: 23,
-    outcome: "hit", damageDice: [5], damageModifier: 5, damageTotal: 10,
+    outcome: "hit",
   });
-  const disadvantage = resolveAttack({ rollMode: "disadvantage", attackDice: [18, 8], attackBonus: 5, blessDie: 2, targetArmorClass: 15, damageFormula: damage, damageDice: [1] });
+  const disadvantage = resolveAttackRoll({ rollMode: "disadvantage", attackDice: [18, 8], attackBonus: 5, blessDie: 2, targetArmorClass: 15 });
   assert.equal(disadvantage?.keptD20, 8);
   assert.equal(disadvantage?.attackTotal, 15);
   assert.equal(disadvantage?.outcome, "hit");
 });
 
 test("natural one and twenty override totals while Bless never changes critical damage", () => {
-  const one = resolveAttack({ rollMode: "normal", attackDice: [1], attackBonus: 30, blessDie: 4, targetArmorClass: 1, damageFormula: damage, damageDice: [8] });
+  const one = resolveAttackRoll({ rollMode: "normal", attackDice: [1], attackBonus: 30, blessDie: 4, targetArmorClass: 1 });
   assert.equal(one?.outcome, "miss");
-  const twenty = resolveAttack({ rollMode: "normal", attackDice: [20], attackBonus: -20, blessDie: 1, targetArmorClass: 40, damageFormula: damage, damageDice: [2, 7] });
+  const twenty = resolveAttackRoll({ rollMode: "normal", attackDice: [20], attackBonus: -20, blessDie: 1, targetArmorClass: 40 });
   assert.equal(twenty?.outcome, "critical");
-  assert.equal(twenty?.damageTotal, 14);
+  assert.equal(damageBreakdown({ damage, damageType: "slashing" }, [2, 7], twenty.outcome === "critical")[0].total, 14);
   assert.equal(twenty?.blessDie, 1);
 });
 
 test("a missing armor class produces a review outcome without leaking a guessed value", () => {
-  const result = resolveAttack({ rollMode: "normal", attackDice: [12], attackBonus: 5, targetArmorClass: null, damageFormula: damage, damageDice: [3] });
+  const result = resolveAttackRoll({ rollMode: "normal", attackDice: [12], attackBonus: 5, targetArmorClass: null });
   assert.equal(result?.outcome, "needs-ac");
 });
 

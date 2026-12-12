@@ -1,10 +1,11 @@
+import { cleanText } from "../../shared/input.ts";
 import { tokenRadiusCells } from "../../shared/creature-library.ts";
-import { scenarioCodeFromName } from "../../shared/encounter-domain.ts";
-import { mapSetupFromPackage, parseMapPackage, parseMapSetup, type MapImage } from "../../shared/map-package.ts";
+import { scenarioCodeCandidates } from "../../shared/encounter-domain.ts";
+import { mapSetupFromPackage, readMapPackage, parseMapSetup, type MapImage } from "../../shared/map-package.ts";
 import { MAX_SCENARIOS } from "../../shared/resource-limits.ts";
 import { combatStatusTransitionError } from "../../shared/encounter-transitions.ts";
 import type { ScenarioMapRepository } from "../ports/scenario-map-repository.ts";
-import { commandError, requireDm, type CommandContext, type CommandContextFor, type CommandOutcome } from "./types.ts";
+import { commandError, success, requireDm, type CommandContext, type CommandContextFor, type CommandOutcome } from "./types.ts";
 
 type ScenarioMapCommandName =
   | "rename-scenario" | "create-scenario" | "save-map-draft"
@@ -53,7 +54,8 @@ export async function createScenario(context: ScenarioMapCommandContext<"create-
   if (await context.repository.countScenarios(context.encounter.campaignId) >= MAX_SCENARIOS) {
     return commandError("The campaign has reached its scenario limit.", 409);
   }
-  const code = await uniqueScenarioCode(context.repository, name);
+  const code = await context.repository.firstAvailableCode(scenarioCodeCandidates(name));
+  if (!code) throw new Error("No unique scenario code is available.");
   const sourceTokens = await context.repository.listScenarioTokens(context.encounter.id);
   const selected = mode === "duplicate"
     ? sourceTokens
@@ -131,7 +133,7 @@ export async function saveMapDraft(context: ScenarioMapCommandContext<"save-map-
   const prepared = await preparedMapDraft(context);
   if ("error" in prepared) return prepared.error;
   await context.repository.saveMapDraft(context.encounter.id, prepared.mapImage.id, prepared.setupJson, context.now);
-  await finish(context, "map_draft_saved", { mapImageId: prepared.mapImage.id });
+  await context.services.commit("map_draft_saved", { mapImageId: prepared.mapImage.id });
   return success(context, { saved: true });
 }
 
@@ -139,7 +141,7 @@ export async function discardMapDraft(context: ScenarioMapCommandContext<"discar
   const denied = requireDm(context);
   if (denied) return denied;
   await context.repository.discardMapDraft(context.encounter.id, context.now);
-  await finish(context, "map_draft_discarded", {});
+  await context.services.commit("map_draft_discarded", {});
   return success(context, { discarded: true });
 }
 
@@ -163,7 +165,7 @@ export async function applyMapDraft(context: ScenarioMapCommandContext<"apply-ma
     })),
     now: context.now,
   });
-  await finish(context, "map_draft_applied", {
+  await context.services.commit("map_draft_applied", {
     mapImageId: mapImage.id,
     name: mapImage.name,
     previousGrid: { width: context.encounter.gridWidth, height: context.encounter.gridHeight },
@@ -175,7 +177,7 @@ export async function applyMapDraft(context: ScenarioMapCommandContext<"apply-ma
 async function preparedMapDraft(
   context: ScenarioMapCommandContext<"save-map-draft" | "apply-map-draft">,
 ): Promise<{ error: CommandOutcome } | { mapImage: MapImage; setupJson: string }> {
-  const map = cleanMapPackage(context.payload.mapPackage);
+  const map = readMapPackage(context.payload.mapPackage);
   if (!map) return { error: commandError("That map draft is invalid or too large.", 400) };
   const mapImage = await context.repository.findMapImage(map.id);
   if (!mapImage) return { error: commandError("That base map is no longer available.", 404) };
@@ -198,33 +200,11 @@ export async function configureEncounter(context: ScenarioMapCommandContext<"con
   if (status === context.encounter.status) return success(context, { configured: false });
   if (status === "setup") await context.cancelPendingDamageProposals();
   await context.repository.configureEncounter(context.encounter.id, status, context.now);
-  await finish(context, "encounter_configured", {
+  await context.services.commit("encounter_configured", {
     previous: { status: context.encounter.status },
     next: { status },
   });
   return success(context, { configured: true });
-}
-
-async function uniqueScenarioCode(repository: ScenarioMapRepository, name: string) {
-  const base = scenarioCodeFromName(name);
-  for (let attempt = 1; attempt <= 99; attempt += 1) {
-    const suffix = attempt === 1 ? "" : `-${attempt}`;
-    const candidate = `${base.slice(0, 24 - suffix.length)}${suffix}`;
-    if (!await repository.scenarioCodeExists(candidate)) return candidate;
-  }
-  throw new Error("No unique scenario code is available.");
-}
-
-function cleanMapPackage(value: unknown) {
-  try {
-    return parseMapPackage(typeof value === "string" ? JSON.parse(value) : value);
-  } catch {
-    return null;
-  }
-}
-
-function cleanText(value: unknown, max: number) {
-  return typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, max) : "";
 }
 
 function clampCoordinate(
@@ -234,19 +214,4 @@ function clampCoordinate(
 ) {
   const radius = tokenRadiusCells(size);
   return Math.round(Math.min(limit - radius, Math.max(radius, value)) * 1000) / 1000;
-}
-
-async function finish(
-  context: ScenarioMapCommandContext,
-  type: string,
-  payload: Record<string, unknown>,
-) {
-  await context.services.commit(type, payload);
-}
-
-async function success(
-  context: ScenarioMapCommandContext,
-  payload: Record<string, unknown>,
-): Promise<CommandOutcome> {
-  return { payload: { ...payload, state: await context.services.loadState() } };
 }

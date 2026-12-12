@@ -32,7 +32,12 @@ export function localCreatureDisplay(): Plugin {
       server.middlewares.use(async (request, response, next) => {
         if (request.method !== "GET" && request.method !== "HEAD") return next();
         try {
-          const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+          const { pathname, searchParams } = new URL(request.url ?? "/", "http://localhost");
+          const thumbnail = pathname.match(/^\/creature-assets\/(tokens\/(?:creatures|monsters)\/[a-z0-9_-]+\.png)$/);
+          if (thumbnail && searchParams.get("variant") === "thumbnail") {
+            request.url = `/assets/creature-thumbnails/${thumbnail[1]}`;
+            return next();
+          }
           const bytes = await localCreatureDisplayBytes(root, pathname);
           if (!bytes) return next();
           response.writeHead(200, {

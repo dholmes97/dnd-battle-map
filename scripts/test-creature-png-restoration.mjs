@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 
-import { spawn } from "node:child_process";
+import { verifyBackup } from "./lib/backup.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import {
   createDirectoryRestoreStorage,
@@ -39,12 +38,3 @@ const receiptPath = resolve(targetDirectory, "RESTORE-COMPLETE.json");
 await writeFile(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
 console.log(`Restoration test complete: ${result.restoredCount} objects (${result.restoredBytes} bytes).`);
 console.log(`Receipt: ${receiptPath}`);
-
-function verifyBackup(path) {
-  const verifier = fileURLToPath(new URL("./verify-production-backup.mjs", import.meta.url));
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [verifier, path], { stdio: "inherit" });
-    child.once("error", reject);
-    child.once("exit", (code) => code === 0 ? resolvePromise() : reject(new Error(`Backup verification failed with exit code ${code}.`)));
-  });
-}

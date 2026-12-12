@@ -66,7 +66,9 @@ export function buildRosterRows<T extends InitiativeToken>(tokens: T[], inCombat
   return rows;
 }
 
-export function orderedInitiativeGroups<T extends InitiativeToken>(leaders: T[]): T[][] {
+type InitiativeLeader = Pick<InitiativeToken, "id" | "name" | "initiative" | "initiativeGroupId" | "summonerTokenId">;
+
+export function orderedInitiativeGroups<T extends InitiativeLeader>(leaders: T[]): T[][] {
   const groups = new Map<string, T[]>();
   for (const leader of leaders
     .filter((token) => !token.summonerTokenId && token.initiative !== null)
@@ -75,8 +77,8 @@ export function orderedInitiativeGroups<T extends InitiativeToken>(leaders: T[])
     const members = groups.get(key);
     if (members) members.push(leader); else groups.set(key, [leader]);
   }
-  return [...groups.values()].sort((a, b) =>
-    (b[0].initiative ?? 0) - (a[0].initiative ?? 0) || a[0].name.localeCompare(b[0].name));
+  // Insertion order already follows the first (highest-ranked) member.
+  return [...groups.values()];
 }
 
 export function nextInitiativeTurn(orders: Array<number | null>, activeOrder: number | null, currentRound: number): { round: number; activeOrder: number | null; wrapped: boolean } {

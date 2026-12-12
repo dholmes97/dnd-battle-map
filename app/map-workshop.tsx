@@ -15,8 +15,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { fitGridGeometry } from "@/shared/battle-map-geometry.ts";
-import { distanceToSegment, dragFogBlocker, ensureSharedFogPolygon, fogBlockerHandleAtPoint } from "@/shared/fog-of-war.ts";
+import { distanceToSegment, fitGridGeometry } from "@/shared/battle-map-geometry.ts";
+import { dragFogBlocker, ensureSharedFogPolygon, fogBlockerHandleAtPoint } from "@/shared/fog-of-war.ts";
 import { cloneMapPackage, createMapPackageForImage, type MapImage, type MapPackage } from "@/shared/map-package";
 import type { CommandName, CommandPayload, CommandResponse } from "@/shared/contracts";
 import {

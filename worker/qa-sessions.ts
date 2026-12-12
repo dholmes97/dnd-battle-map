@@ -1,3 +1,4 @@
+import { json } from "./http.ts";
 import type { AuthenticatedIdentity } from "../shared/auth-domain.ts";
 import { API_JSON_BODY_MAX_BYTES, MAX_PARTICIPANTS_PER_ENCOUNTER } from "../shared/resource-limits.ts";
 import { readBoundedJsonObject } from "./request-security.ts";
@@ -7,7 +8,7 @@ import type { Env, ParticipantRow } from "./types.ts";
 const QA_CAMPAIGN_ID = "campaign-combat-rolling-qa";
 const QA_ENCOUNTER_ID = "encounter-combat-rolling-qa";
 const QA_ENCOUNTER_CODE = "COMBAT-ROLLING-QA";
-const QA_SESSION_TTL_MS = 2 * 60 * 60 * 1_000;
+export const QA_SESSION_TTL_MS = 2 * 60 * 60 * 1_000;
 const QA_MAP_IMAGE_ID = "qa-forest-hollow-v1";
 const QA_MAP_SETUP_JSON = JSON.stringify({
   format: "dnd-map-setup",
@@ -209,11 +210,4 @@ export async function resetQaFixture(request: Request, env: Env, identity: Authe
     ).bind(QA_MAP_IMAGE_ID, QA_MAP_SETUP_JSON, QA_MAP_IMAGE_ID, QA_MAP_SETUP_JSON, now, now, QA_ENCOUNTER_ID),
   ]);
   return json({ reset: true });
-}
-
-function json(value: unknown, init: ResponseInit = {}) {
-  const headers = new Headers(init.headers);
-  headers.set("content-type", "application/json; charset=utf-8");
-  headers.set("cache-control", "no-store");
-  return new Response(JSON.stringify(value), { ...init, headers });
 }

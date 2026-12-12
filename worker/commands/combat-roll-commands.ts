@@ -1,3 +1,4 @@
+import { actionValues } from "../combat-action.ts";
 import { encounterProfiles } from "../../shared/field-guide.ts";
 import {
   adjudicatedDamage,
@@ -15,7 +16,7 @@ import { MAX_COMBAT_ACTIONS_PER_OWNER } from "../../shared/resource-limits.ts";
 import { SPELL_EFFECT_KIND } from "../../shared/spell-effects.ts";
 import type { CombatActionProfileRow, CombatRollRepository } from "../ports/combat-roll-repository.ts";
 import type { TokenRow } from "../types.ts";
-import { commandError, requireDm, type CommandContextFor, type CommandOutcome } from "./types.ts";
+import { commandError, success, requireDm, type CommandContextFor, type CommandOutcome } from "./types.ts";
 
 type CombatCommandName = "save-combat-action" | "delete-combat-action" | "roll-attack" | "release-attack-outcome" | "roll-damage" | "adjudicate-damage";
 type CombatDependencies = {
@@ -317,27 +318,6 @@ async function selectedAction(
   return { values, profileId: null, source: "dm-ad-hoc" };
 }
 
-function actionValues(row: CombatActionProfileRow): CombatActionValues | null {
-  let alternateDamage: unknown = null;
-  let extraDamage: unknown = [];
-  try { extraDamage = JSON.parse(row.extra_damage_json ?? "[]"); } catch { return null; }
-  try { alternateDamage = row.alternate_damage_json ? JSON.parse(row.alternate_damage_json) : null; } catch { return null; }
-  return validateCombatActionValues({
-    name: row.name,
-    resolutionMode: row.resolution_mode,
-    attackBonus: row.attack_bonus,
-    attackKind: row.attack_kind,
-    damage: { count: row.damage_dice_count, sides: row.damage_die_size, modifier: row.damage_modifier },
-    damageType: row.damage_type,
-    reachFeet: row.reach_feet,
-    rangeFeet: row.range_feet,
-    manualRider: Boolean(row.manual_rider),
-    manualRiderText: row.manual_rider_text,
-    alternateDamage,
-    extraDamage,
-  });
-}
-
 async function canMaintainOwner(
   context: CombatRollCommandContext<"save-combat-action" | "delete-combat-action">,
   ownerType: "character" | "creature",
@@ -379,8 +359,4 @@ function cleanId(value: unknown): string {
 
 function cleanOperationId(value: unknown): string {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{8,96}$/.test(value) ? value : "";
-}
-
-async function success(context: CombatRollCommandContext, payload: Record<string, unknown>): Promise<CommandOutcome> {
-  return { payload: { ...payload, state: await context.services.loadState() } };
 }

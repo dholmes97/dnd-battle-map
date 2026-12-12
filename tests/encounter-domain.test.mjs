@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   historyConflictMessage,
   mapPackageForViewer,
+  scenarioCodeCandidates,
   scenarioCodeFromName,
 } from "../shared/encounter-domain.ts";
 
@@ -10,6 +11,17 @@ test("scenario codes normalize accents, punctuation, length, and blanks", () => 
   assert.equal(scenarioCodeFromName("  Château of Doom!  "), "CHATEAU-OF-DOOM");
   assert.equal(scenarioCodeFromName("---"), "NEW-SCENARIO");
   assert.equal(scenarioCodeFromName("a very long scenario name beyond the limit").length, 20);
+});
+
+test("numbered encounters keep each creation path’s existing code length and sequence", () => {
+  const name = "A very long scenario name";
+  const base = scenarioCodeFromName(name);
+  const campaign = scenarioCodeCandidates(name, "campaign");
+  const scenario = scenarioCodeCandidates(name);
+  assert.deepEqual(campaign.slice(0, 2), [base, `${base.slice(0, 16)}-2`]);
+  assert.equal(campaign.at(-1), `${base.slice(0, 16)}-100`);
+  assert.deepEqual(scenario.slice(0, 2), [base, `${base}-2`]);
+  assert.equal(scenario.at(-1), `${base}-99`);
 });
 
 test("viewer projection removes DM-only map information without mutating the map", () => {

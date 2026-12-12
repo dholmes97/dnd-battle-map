@@ -932,27 +932,18 @@ export function useBattleMapGestures({
     });
   };
 
-  const fitViewport = () => {
+  const centerViewport = (fit: boolean) => {
     if (!state) return;
     setViewport({
       zoom: 1,
       centerX: state.grid.width / 2,
       centerY: state.grid.height / 2,
       mapKey: `${state.encounter.mapPackage?.id ?? "empty"}:${state.grid.width}x${state.grid.height}`,
-      fit: true,
+      fit,
     });
   };
-
-  const resetViewport = () => {
-    if (!state) return;
-    setViewport({
-      zoom: 1,
-      centerX: state.grid.width / 2,
-      centerY: state.grid.height / 2,
-      mapKey: `${state.encounter.mapPackage?.id ?? "empty"}:${state.grid.width}x${state.grid.height}`,
-      fit: false,
-    });
-  };
+  const fitViewport = () => centerViewport(true);
+  const resetViewport = () => centerViewport(false);
 
   const toggleSharedFogEditing = () => {
     const next = !editingSharedFog;
@@ -1115,17 +1106,19 @@ export function useBattleMapGestures({
       return;
     }
 
+    if (keyboardMove && (intent.kind === "grab" || intent.kind === "activate")) {
+      event.preventDefault();
+      void onMoveToken(keyboardMove.tokenId, { ...keyboardMove.latest, altitude: keyboardMove.altitude });
+      setKeyboardMove(null);
+      setPreview(null);
+      setDragging(false);
+      setDragOrigin(null);
+      setKeyboardStatus("Move submitted. The map will announce its authoritative result.");
+      return;
+    }
+
     if (intent.kind === "grab") {
       event.preventDefault();
-      if (keyboardMove) {
-        void onMoveToken(keyboardMove.tokenId, { ...keyboardMove.latest, altitude: keyboardMove.altitude });
-        setKeyboardMove(null);
-        setPreview(null);
-        setDragging(false);
-        setDragOrigin(null);
-        setKeyboardStatus("Move submitted. The map will announce its authoritative result.");
-        return;
-      }
       if (!movementEnabled) { setKeyboardStatus("Movement is unavailable, but Enter still inspects a token at the cursor."); return; }
       const token = tokenAtKeyboardCursor(currentPoint);
       if (!token) { setKeyboardStatus("No token is at the keyboard cursor."); return; }
@@ -1161,15 +1154,6 @@ export function useBattleMapGestures({
 
     if (intent.kind !== "activate") return;
     event.preventDefault();
-    if (keyboardMove) {
-      void onMoveToken(keyboardMove.tokenId, { ...keyboardMove.latest, altitude: keyboardMove.altitude });
-      setKeyboardMove(null);
-      setPreview(null);
-      setDragging(false);
-      setDragOrigin(null);
-      setKeyboardStatus("Move submitted. The map will announce its authoritative result.");
-      return;
-    }
     if (editingSharedFog && participant.role === "dm" && state.encounter.mapPackage?.fog.mode === "shared") {
       const polygon = sharedFogPreview ?? state.encounter.mapPackage.fog.sharedPolygon;
       if (keyboardFogEditing && selectedSharedFogVertex !== null) {

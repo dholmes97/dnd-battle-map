@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Miniflare } from "miniflare";
+import { withDatabase } from "./fixtures/d1.mjs";
 
 import {
   acquireOperationLease,
@@ -39,20 +39,3 @@ test("only one concurrent caller acquires a named operation lease", async () => 
     assert.ok(await acquireOperationLease(db, "catalog-import", 30_000, 1_001));
   });
 });
-
-async function withDatabase(run) {
-  const miniflare = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2026-05-22",
-    d1Databases: ["DB"],
-  });
-  try {
-    const db = await miniflare.getD1Database("DB");
-    await db.prepare("CREATE TABLE request_rate_limits (key TEXT PRIMARY KEY NOT NULL, request_count INTEGER NOT NULL, window_ends_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)").run();
-    await db.prepare("CREATE TABLE operation_leases (key TEXT PRIMARY KEY NOT NULL, lease_token TEXT NOT NULL, expires_at INTEGER NOT NULL)").run();
-    await run(db);
-  } finally {
-    await miniflare.dispose();
-  }
-}

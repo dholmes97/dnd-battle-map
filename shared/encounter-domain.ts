@@ -11,6 +11,13 @@ export function scenarioCodeFromName(name: string): string {
     .slice(0, 20) || "NEW-SCENARIO";
 }
 
+// Campaign-created encounters historically use a shorter stem for numbered copies.
+export function scenarioCodeCandidates(name: string, source: "campaign" | "scenario" = "scenario"): string[] {
+  const base = scenarioCodeFromName(name);
+  const stem = source === "campaign" ? base.slice(0, 16) : base;
+  return Array.from({ length: source === "campaign" ? 100 : 99 }, (_, i) => i ? `${stem}-${i + 1}` : base);
+}
+
 export function mapPackageForViewer(mapPackage: MapPackage | null, viewer: { role: Role } | null): MapPackage | null {
   if (!mapPackage || viewer?.role === "dm") return mapPackage;
   return {

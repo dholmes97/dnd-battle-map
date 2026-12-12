@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
+import { sha256File, sha256Bytes } from "./lib/backup.mjs";
+import { sqlite, quoteIdentifier } from "./lib/sqlite.mjs";
 import {
   access,
   chmod,
@@ -80,8 +80,8 @@ try {
   const sqliteImport = join(d1Directory, "restore.sql");
   const restoreSql = await buildRestoreSql(d1Index, d1Checksums, workingDirectory);
   await writeFile(sqliteImport, restoreSql, { encoding: "utf8", mode: 0o600, flag: "wx" });
-  await runCommand("sqlite3", [sqlitePath], restoreSql);
-  const integrity = (await runCommand("sqlite3", [sqlitePath, "PRAGMA integrity_check;"])).trim();
+  await sqlite([sqlitePath], restoreSql);
+  const integrity = (await sqlite([sqlitePath, "PRAGMA integrity_check;"])).trim();
   if (integrity !== "ok") throw new Error(`SQLite integrity check failed: ${integrity}`);
   await chmod(sqlitePath, 0o600);
 
@@ -207,10 +207,6 @@ async function buildRestoreSql(index, tables, root) {
   return lines.join("\n");
 }
 
-function quoteIdentifier(value) {
-  return `"${String(value).replaceAll('"', '""')}"`;
-}
-
 function sqliteLiteral(value) {
   if (value === null || value === undefined) return "NULL";
   if (typeof value === "number") {
@@ -238,32 +234,8 @@ async function assertAbsent(path) {
   }
 }
 
-async function sha256File(path) {
-  return sha256Bytes(await readFile(path));
-}
-
-function sha256Bytes(bytes) {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
 function posixRelative(from, to) {
   return relative(from, to).split("\\").join("/");
-}
-
-function runCommand(command, arguments_, input = null) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(command, arguments_, { stdio: [input === null ? "ignore" : "pipe", "pipe", "pipe"] });
-    const stdout = [];
-    const stderr = [];
-    child.stdout.on("data", (chunk) => stdout.push(chunk));
-    child.stderr.on("data", (chunk) => stderr.push(chunk));
-    child.on("error", reject);
-    if (input !== null) child.stdin.end(input);
-    child.on("close", (code) => {
-      if (code === 0) resolvePromise(Buffer.concat(stdout).toString("utf8"));
-      else reject(new Error(`${command} failed (${code}): ${Buffer.concat(stderr).toString("utf8").trim()}`));
-    });
-  });
 }
 
 function fail(message) {

@@ -1,15 +1,20 @@
+import { TOKEN_COLUMNS } from "./d1-columns.ts";
 import type { ScenarioMapRepository } from "../ports/scenario-map-repository.ts";
 import type { TokenRow } from "../types.ts";
 import {
   MAX_TOKENS_PER_ENCOUNTER,
 } from "../../shared/resource-limits.ts";
-import { mapImageFromRow } from "../map-images.ts";
+import { MAP_IMAGE_SELECT, mapImageFromRow } from "../map-images.ts";
 import type { MapImageRow } from "../types.ts";
 
-const TOKEN_COLUMNS = `hero_json, id, name, x, y, art_asset, kind, size, speed, fly_speed, swim_speed,
-  climb_speed, burrow_speed, armor_class, hp, max_hp, temporary_hp, catalog_creature_id, is_hidden, spell_cone_json,
-  summoner_token_id, campaign_character_id, initiative, initiative_group_id, initiative_order, turn_complete,
-  movement_used, altitude, movement_origin_x, movement_origin_y, owner_participant_id, owner_name`;
+export async function firstAvailableCode(db: D1Database, candidates: string[]): Promise<string | null> {
+  const row = await db.prepare(
+    `SELECT candidate.value AS code FROM json_each(?) candidate
+     WHERE NOT EXISTS (SELECT 1 FROM encounters WHERE code = candidate.value)
+     ORDER BY candidate.key LIMIT 1`,
+  ).bind(JSON.stringify(candidates)).first<{ code: string }>();
+  return row?.code ?? null;
+}
 
 export function createD1ScenarioMapRepository(db: D1Database): ScenarioMapRepository {
   return {
@@ -23,14 +28,10 @@ export function createD1ScenarioMapRepository(db: D1Database): ScenarioMapReposi
         .bind(campaignId).first<{ value: number }>();
       return Number(row?.value) || 0;
     },
-    async scenarioCodeExists(code) {
-      return Boolean(await db.prepare(
-        "SELECT 1 AS found FROM encounters WHERE code = ? LIMIT 1",
-      ).bind(code).first());
-    },
+    firstAvailableCode: (codes) => firstAvailableCode(db, codes),
     async listScenarioTokens(encounterId) {
       const rows = await db.prepare(
-        `SELECT ${TOKEN_COLUMNS} FROM tokens WHERE encounter_id = ? ORDER BY id LIMIT ?`,
+        `SELECT hero_json, spell_cone_json, ${TOKEN_COLUMNS} FROM tokens WHERE encounter_id = ? ORDER BY id LIMIT ?`,
       ).bind(encounterId, MAX_TOKENS_PER_ENCOUNTER).all<TokenRow>();
       return rows.results;
     },
@@ -102,10 +103,7 @@ export function createD1ScenarioMapRepository(db: D1Database): ScenarioMapReposi
     },
     async findMapImage(mapImageId) {
       const row = await db.prepare(
-        `SELECT id, name, description, biome, mood, asset_path, grid_width, grid_height,
-                pixel_width, pixel_height, source_kind, source_prompt, is_active,
-                created_at, updated_at
-         FROM map_images WHERE id = ? AND is_active = 1`,
+        `${MAP_IMAGE_SELECT} WHERE id = ? AND is_active = 1`,
       ).bind(mapImageId).first<MapImageRow>();
       return row ? mapImageFromRow(row) : null;
     },

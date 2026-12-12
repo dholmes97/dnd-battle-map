@@ -1,3 +1,4 @@
+import { TOKEN_COLUMNS } from "./d1-columns.ts";
 import type { TokenEffectRepository } from "../ports/token-effect-repository.ts";
 import type { TokenRow } from "../types.ts";
 import {
@@ -6,11 +7,6 @@ import {
   MAX_TOKENS_PER_ENCOUNTER,
 } from "../../shared/resource-limits.ts";
 import { replayTokenEffectHistory } from "./d1-token-effect-history.ts";
-
-const TOKEN_COLUMNS = `id, name, x, y, art_asset, kind, size, speed, fly_speed, swim_speed,
-  climb_speed, burrow_speed, armor_class, hp, max_hp, temporary_hp, catalog_creature_id, is_hidden, spell_cone_json,
-  summoner_token_id, campaign_character_id, initiative, initiative_group_id, initiative_order, turn_complete,
-  movement_used, altitude, movement_origin_x, movement_origin_y, owner_participant_id, owner_name`;
 
 export function createD1TokenEffectRepository(db: D1Database): TokenEffectRepository {
   return {
@@ -22,7 +18,7 @@ export function createD1TokenEffectRepository(db: D1Database): TokenEffectReposi
     },
     async findToken(encounterId, tokenId) {
       return await db.prepare(
-        `SELECT ${TOKEN_COLUMNS} FROM tokens WHERE id = ? AND encounter_id = ?`,
+        `SELECT spell_cone_json, ${TOKEN_COLUMNS} FROM tokens WHERE id = ? AND encounter_id = ?`,
       ).bind(tokenId, encounterId).first<TokenRow>() ?? null;
     },
     async createToken(input) {

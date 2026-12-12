@@ -6,10 +6,10 @@ import { calculateDirectDistance, tokenArtScale, viewportGeometry } from "@/shar
 import { displayHealth } from "@/shared/health";
 import { DEFAULT_SPELL_CONE, SPELL_CONE_ART, SPELL_CONE_HANDLE_RADIUS_PX, SPELL_EFFECT_KIND, spellAreaHalfExtent, spellAreaResizeOffset, spellConeCornerOffsets, spellConeGeometry, spellConeHintOffset, spellConeSpreadHandles, spellEffectByArt, type SpellAreaSize, type SpellEffectDefinition } from "@/shared/spell-effects";
 import { annotationGeometryIsBounded } from "@/shared/annotation-geometry";
-import { PING_DURATION_MS, SPOTLIGHT_DURATION_MS } from "@/shared/battle-map-animation";
-import { layoutTokenLabels, type LabelRectangle, type TokenLabelRequest } from "@/shared/token-label-layout";
+import { PING_DURATION_MS, PING_PULSE_MS, SPOTLIGHT_DURATION_MS, tokenHasEffect } from "@/shared/battle-map-animation";
+import { layoutTokenLabels, type LabelRectangle, type TokenLabelRequest, type TokenLabelObstacle } from "@/shared/token-label-layout";
 
-export { PING_DURATION_MS, SPOTLIGHT_DURATION_MS } from "@/shared/battle-map-animation";
+import { placementToken } from "@/shared/token-placement";
 
 export type TokenPreview = MapPoint & {
   tokenId: string;
@@ -21,12 +21,11 @@ export type TokenPreview = MapPoint & {
 };
 export type PlacementPreview = MapPoint & { creature: CreatureTemplate };
 export type SpellPlacementPreview = MapPoint & { spell: SpellEffectDefinition };
-export type BattleMapViewport = { zoom: number; centerX: number; centerY: number; mapKey: string; fit: boolean };
+export type BattleMapViewport = import("@/shared/battle-map-geometry").MapViewport;
 
 const fogMaskCanvases = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
 const TOKEN_COLORS = ["#c97546", "#639a72", "#8c72b8", "#628aaa", "#a16b75"];
 const TOKEN_LABEL_MIN_CELL_PX = 30;
-const PING_PULSE_MS = 420;
 
 function tokenInitial(token: SharedToken) {
   return token.name.trim().charAt(0).toUpperCase() || "?";
@@ -39,11 +38,6 @@ function spellParticleSeed(value: string, index: number) {
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0) / 4294967295;
-}
-
-export function tokenHasEffect(token: SharedToken, effectName: string) {
-  const normalizedName = effectName.trim().toLocaleLowerCase();
-  return token.effects.some((effect) => effect.name.trim().toLocaleLowerCase() === normalizedName);
 }
 
 function drawBlessEffect(
@@ -535,8 +529,7 @@ export function drawMap(
   context.setTransform(dpr, 0, 0, dpr, 0, 0);
   context.clearRect(0, 0, rect.width, rect.height);
   const geometry = viewportGeometry(viewport, state, rect.width, rect.height);
-  const cellWidth = geometry.cellSize;
-  const cellHeight = geometry.cellSize;
+  const cellSize = geometry.cellSize;
   const screenX = (mapX: number) => geometry.offsetX + (mapX - geometry.panX) * geometry.cellSize;
   const screenY = (mapY: number) => geometry.offsetY + (mapY - geometry.panY) * geometry.cellSize;
   context.fillStyle = "#050506";
@@ -544,7 +537,7 @@ export function drawMap(
   const mapPackage = state.encounter.mapPackage;
   if (mapScene && mapPackage) {
     context.drawImage(mapScene, screenX(0), screenY(0),
-      state.grid.width * cellWidth, state.grid.height * cellHeight);
+      state.grid.width * cellSize, state.grid.height * cellSize);
     renderMapPackageOverlayToContext(
       context,
       mapPackage,
@@ -556,7 +549,7 @@ export function drawMap(
     );
   } else {
     context.fillStyle = "#4b4b42";
-    context.fillRect(screenX(0), screenY(0), state.grid.width * cellWidth, state.grid.height * cellHeight);
+    context.fillRect(screenX(0), screenY(0), state.grid.width * cellSize, state.grid.height * cellSize);
   }
 
   context.strokeStyle = `rgba(232, 220, 190, ${Math.min(1, Math.max(0, gridOpacity))})`;
@@ -577,7 +570,7 @@ export function drawMap(
   if (coneHints.length) {
     context.save();
     context.beginPath();
-    context.rect(geometry.offsetX, geometry.offsetY, geometry.visibleWidth * cellWidth, geometry.visibleHeight * cellHeight);
+    context.rect(geometry.offsetX, geometry.offsetY, geometry.visibleWidth * cellSize, geometry.visibleHeight * cellSize);
     context.clip();
     context.strokeStyle = "#ffce9c";
     context.shadowColor = "#271408";
@@ -642,7 +635,7 @@ export function drawMap(
     context.lineWidth = 2.5;
     context.setLineDash([6, 5]);
     context.beginPath();
-    context.arc(screenX(selectedMapNote.x), screenY(selectedMapNote.y), Math.max(12, cellWidth * 0.3), 0, Math.PI * 2);
+    context.arc(screenX(selectedMapNote.x), screenY(selectedMapNote.y), Math.max(12, cellSize * 0.3), 0, Math.PI * 2);
     context.stroke();
     context.restore();
   }
@@ -660,7 +653,7 @@ export function drawMap(
       const elapsed = startedAt === undefined ? PING_DURATION_MS : animationNow - startedAt;
       if (elapsed < 0 || elapsed >= PING_DURATION_MS) { context.restore(); continue; }
       const pulseProgress = (elapsed % PING_PULSE_MS) / PING_PULSE_MS;
-      const radius = Math.min(cellWidth, cellHeight) * (0.12 + pulseProgress * 0.2);
+      const radius = cellSize * (0.12 + pulseProgress * 0.2);
       context.globalAlpha = Math.max(0, 1 - pulseProgress);
       context.lineWidth = 2.5;
       context.shadowColor = annotation.color;
@@ -668,24 +661,25 @@ export function drawMap(
       context.beginPath(); context.arc(x, y, radius, 0, Math.PI * 2); context.stroke();
       context.globalAlpha = Math.max(0, 0.82 - elapsed / PING_DURATION_MS);
       context.fillStyle = annotation.color;
-      context.beginPath(); context.arc(x, y, Math.min(cellWidth, cellHeight) * 0.055, 0, Math.PI * 2); context.fill();
+      context.beginPath(); context.arc(x, y, cellSize * 0.055, 0, Math.PI * 2); context.fill();
     } else if (annotation.type === "drawing" && annotation.x2 !== null && annotation.y2 !== null) {
       context.setLineDash([9, 5]);
       context.beginPath(); context.moveTo(x, y); context.lineTo(screenX(annotation.x2), screenY(annotation.y2)); context.stroke();
-    } else if (annotation.type === "spotlight") drawArcaneSpotlight(context, annotation, x, y, Math.min(cellWidth, cellHeight), animationNow);
-    else if (annotation.type === "neon-spotlight") drawNeonSpotlight(context, annotation, x, y, Math.min(cellWidth, cellHeight), animationNow);
+    } else if (annotation.type === "spotlight") drawArcaneSpotlight(context, annotation, x, y, cellSize, animationNow);
+    else if (annotation.type === "neon-spotlight") drawNeonSpotlight(context, annotation, x, y, cellSize, animationNow);
     context.restore();
   }
 
-  state.tokens.filter((token) => token.kind === SPELL_EFFECT_KIND).forEach((token) => {
+  for (const token of state.tokens) {
+    if (token.kind !== SPELL_EFFECT_KIND) continue;
     const spellPreview = preview?.tokenId === token.id ? preview : null;
     const position = spellPreview ?? token;
     const x = screenX(position.x);
     const y = screenY(position.y);
-    drawSpellEffect(context, token, x, y, Math.min(cellWidth, cellHeight), state.grid.feetPerCell,
+    drawSpellEffect(context, token, x, y, cellSize, state.grid.feetPerCell,
       token.artAsset ? tokenArt.get(token.artAsset) ?? null : null,
       animationNow, token.id === selectedTokenId, token.controlledByViewer, spellPreview);
-  });
+  }
 
   if (preview && dragOrigin) {
     const movingToken = state.tokens.find((token) => token.id === preview.tokenId);
@@ -730,19 +724,14 @@ export function drawMap(
   const tokenLabelRequests: TokenLabelRequest[] = [];
   const tokenLabelStyles = new Map<string, { active: boolean; owned: boolean; hidden: boolean }>();
   const reservedLabelRectangles: LabelRectangle[] = [];
-  const tokenLabelObstacles = state.tokens.filter((token) => token.kind !== SPELL_EFFECT_KIND).map((token) => {
+  const tokenLabelObstacles: TokenLabelObstacle[] = [];
+  const viewerName = participant.name.toLocaleLowerCase();
+  const smallestTokenRadius = geometry.cellSize * tokenRadiusCells("tiny");
+  for (const token of state.tokens) {
+    if (token.kind === SPELL_EFFECT_KIND) continue;
+    const index = tokenLabelObstacles.length;
     const position = preview?.tokenId === token.id ? preview : token;
-    return {
-      tokenId: token.id,
-      x: screenX(position.x),
-      y: screenY(position.y),
-      radius: Math.min(cellWidth, cellHeight) * tokenRadiusCells(token.size),
-    };
-  });
-
-  state.tokens.filter((token) => token.kind !== SPELL_EFFECT_KIND).forEach((token, index) => {
-    const position = preview?.tokenId === token.id ? preview : token;
-    const owned = token.controller.name.toLocaleLowerCase() === participant.name.toLocaleLowerCase();
+    const owned = token.controller.name.toLocaleLowerCase() === viewerName;
     const active = token.initiativeOrder !== null && token.initiativeOrder === state.encounter.activeInitiativeOrder;
     const selected = token.id === selectedTokenId;
     // Exact when the server trusted this viewer with numbers, otherwise the
@@ -751,8 +740,8 @@ export function drawMap(
     const down = health?.band === "down";
     const x = screenX(position.x);
     const y = screenY(position.y);
-    const radius = Math.min(cellWidth, cellHeight) * tokenRadiusCells(token.size);
-    const smallestTokenRadius = Math.min(cellWidth, cellHeight) * tokenRadiusCells("tiny");
+    const radius = cellSize * tokenRadiusCells(token.size);
+    tokenLabelObstacles.push({ tokenId: token.id, x, y, radius });
     const hasLargeFootprint = token.size === "large" || token.size === "huge" || token.size === "gargantuan";
     context.save();
     if (token.hidden) context.globalAlpha *= 0.48;
@@ -817,10 +806,9 @@ export function drawMap(
       context.lineCap = "butt";
     }
 
-    drawBlessEffect(context, token, x, y, radius, animationNow);
-    drawHasteEffect(context, token, x, y, radius, animationNow);
-
     if (token.effects.length > 0) {
+      drawBlessEffect(context, token, x, y, radius, animationNow);
+      drawHasteEffect(context, token, x, y, radius, animationNow);
       context.fillStyle = token.effects.some((effect) => effect.due) ? "#d95f59" : "#8ec9a0";
       context.beginPath(); context.arc(x + radius * 0.72, y - radius * 0.72, radius * 0.24, 0, Math.PI * 2); context.fill();
     }
@@ -879,7 +867,7 @@ export function drawMap(
       context.fillText(label, x, labelY);
     }
     context.restore();
-  });
+  }
 
   const mapBounds = {
     x: geometry.offsetX,
@@ -923,7 +911,7 @@ export function drawMap(
   if (placementPreview) {
     const x = screenX(placementPreview.x);
     const y = screenY(placementPreview.y);
-    const radius = Math.min(cellWidth, cellHeight) * tokenRadiusCells(placementPreview.creature.size);
+    const radius = cellSize * tokenRadiusCells(placementPreview.creature.size);
     const art = tokenArt.get(placementPreview.creature.artAsset);
     context.save();
     context.globalAlpha = 0.72;
@@ -940,39 +928,10 @@ export function drawMap(
     context.restore();
   }
   if (spellPlacementPreview) {
-    const spellToken: SharedToken = {
-      id: `spell-preview-${spellPlacementPreview.spell.id}`,
-      name: spellPlacementPreview.spell.name,
-      artAsset: spellPlacementPreview.spell.artAsset,
-      kind: SPELL_EFFECT_KIND,
-      size: spellPlacementPreview.spell.size,
-      speed: 0,
-      flySpeed: null,
-      swimSpeed: null,
-      climbSpeed: null,
-      burrowSpeed: null,
-      armorClass: null,
-      hp: null,
-      maxHp: null,
-      temporaryHp: 0,
-      healthState: null,
-      hidden: spellPlacementPreview.spell.shape === "cone" && participant.role === "dm",
-      summonerTokenId: null,
-      initiative: null,
-      initiativeGroupId: null,
-      initiativeOrder: null,
-      turnComplete: false,
-      altitude: 0,
-      movementUsed: 0,
-      movementOrigin: null,
-      effects: [],
-      controller: { name: participant.name },
-      controlledByViewer: true,
-      x: spellPlacementPreview.x,
-      y: spellPlacementPreview.y,
-    };
+    const { spell } = spellPlacementPreview;
+    const spellToken = placementToken(`spell-preview-${spell.id}`, spell, spellPlacementPreview, participant);
     context.save(); context.globalAlpha = 0.78;
-    drawSpellEffect(context, spellToken, screenX(spellToken.x), screenY(spellToken.y), Math.min(cellWidth, cellHeight), state.grid.feetPerCell,
+    drawSpellEffect(context, spellToken, screenX(spellToken.x), screenY(spellToken.y), cellSize, state.grid.feetPerCell,
       tokenArt.get(spellToken.artAsset ?? "") ?? null, animationNow, true, true);
     context.restore();
   }
@@ -1029,7 +988,7 @@ export function drawMap(
   if (keyboardCursor) {
     const x = screenX(keyboardCursor.x);
     const y = screenY(keyboardCursor.y);
-    const radius = Math.max(8, Math.min(cellWidth, cellHeight) * 0.28);
+    const radius = Math.max(8, cellSize * 0.28);
     context.save();
     context.strokeStyle = "#fff2bd";
     context.fillStyle = "rgba(22, 18, 12, 0.72)";

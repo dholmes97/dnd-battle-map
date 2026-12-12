@@ -42,7 +42,7 @@ test('local preview serves bundled WebP bytes unchanged without production stora
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('local adapter excludes builds, provisioned creatures, traversal, thumbnails, and unknown assets', async () => {
+test('WebP fallback excludes builds, provisioned creatures, traversal, thumbnails, and unknown assets', async () => {
   assert.equal(localCreatureDisplay().apply, 'serve');
   for (const path of ['/creature-assets/tokens/creatures/ogre.png', '/creature-assets/display/v1/tokens/provisioned/job/file.webp', '/creature-assets/display/v1/tokens/creatures/../../secret.webp', '/creature-assets/display/v1/tokens/creatures/%2e%2e.webp', '/creature-assets/display/v1/tokens/creatures/missing.webp']) {
     assert.equal(await localCreatureDisplayBytes('/private/tmp/nonexistent-creature-fixture', path), null);

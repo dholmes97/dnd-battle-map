@@ -1,3 +1,4 @@
+import { sqlite } from "./lib/sqlite.mjs";
 import { spawn } from "node:child_process";
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -17,17 +18,11 @@ let migratedLegacyDatabase = false;
 for (const name of await readdir(d1Directory).catch(() => [])) {
   if (!name.endsWith(".sqlite") || name === "metadata.sqlite") continue;
   const database = join(d1Directory, name);
-  const hasMaintenance = (await capture(
-    "sqlite3",
-    [database, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_maintenance';"],
-  )).trim();
+  const hasMaintenance = (await sqlite([database, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_maintenance';"])).trim();
   if (!hasMaintenance) {
     continue;
   }
-  const hasMigrationLedger = (await capture(
-    "sqlite3",
-    [database, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations';"],
-  )).trim();
+  const hasMigrationLedger = (await sqlite([database, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations';"])).trim();
   if (hasMigrationLedger) continue;
   const provisioningUpgrades = [
     ["scenario-provisioning-v1", "0019_"],
@@ -35,16 +30,13 @@ for (const name of await readdir(d1Directory).catch(() => [])) {
     ["scenario-mail-provenance-v1", "0021_"],
   ];
   for (const [marker, migrationPrefix] of provisioningUpgrades) {
-    const applied = (await capture(
-      "sqlite3",
-      [database, `SELECT 1 FROM app_maintenance WHERE id = '${marker}' LIMIT 1;`],
-    )).trim();
+    const applied = (await sqlite([database, `SELECT 1 FROM app_maintenance WHERE id = '${marker}' LIMIT 1;`])).trim();
     if (applied) continue;
     const migration = migrationFiles.find((candidate) => candidate.startsWith(migrationPrefix));
     if (!migration) throw new Error(`Required migration ${migrationPrefix} is missing.`);
-    await capture("sqlite3", [database], await readFile(join(migrationDirectory, migration), "utf8"));
+    await sqlite([database], await readFile(join(migrationDirectory, migration), "utf8"));
   }
-  await capture("sqlite3", [database], `
+  await sqlite([database], `
     CREATE TABLE IF NOT EXISTS d1_migrations (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT UNIQUE,
@@ -58,25 +50,6 @@ for (const name of await readdir(d1Directory).catch(() => [])) {
     COMMIT;
   `);
   migratedLegacyDatabase = true;
-}
-
-function capture(command, arguments_, input = null) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(command, arguments_, {
-      cwd: projectRoot,
-      stdio: [input === null ? "ignore" : "pipe", "pipe", "pipe"],
-    });
-    const stdout = [];
-    const stderr = [];
-    child.stdout.on("data", (chunk) => stdout.push(chunk));
-    child.stderr.on("data", (chunk) => stderr.push(chunk));
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code === 0) resolvePromise(Buffer.concat(stdout).toString("utf8"));
-      else reject(new Error(`${command} exited with status ${code}: ${Buffer.concat(stderr).toString("utf8").trim()}`));
-    });
-    if (input !== null) child.stdin.end(input);
-  });
 }
 
 if (migratedLegacyDatabase) {

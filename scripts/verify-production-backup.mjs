@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
+import { sha256File } from "./lib/backup.mjs";
+import { sqlite, quoteIdentifier } from "./lib/sqlite.mjs";
 import { createReadStream } from "node:fs";
 import { access, readFile, readdir, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -30,10 +30,10 @@ if (d1Rows !== manifest.d1.rowCount) throw new Error(`D1 total is ${d1Rows}; man
 await assertHash(safeManifestPath(backupDirectory, manifest.d1.restoreSql), manifest.d1.restoreSqlSha256, manifest.d1.restoreSql);
 const sqlitePath = safeManifestPath(backupDirectory, manifest.d1.sqlite);
 await assertHash(sqlitePath, manifest.d1.sqliteSha256, manifest.d1.sqlite);
-const integrity = (await runCommand("sqlite3", [sqlitePath, "PRAGMA integrity_check;"])).trim();
+const integrity = (await sqlite([sqlitePath, "PRAGMA integrity_check;"])).trim();
 if (integrity !== "ok" || manifest.d1.integrityCheck !== "ok") throw new Error(`SQLite integrity check failed: ${integrity}`);
 for (const table of manifest.d1.tables) {
-  const count = Number((await runCommand("sqlite3", [sqlitePath, `SELECT COUNT(*) FROM ${quoteIdentifier(table.table)};`])).trim());
+  const count = Number((await sqlite([sqlitePath, `SELECT COUNT(*) FROM ${quoteIdentifier(table.table)};`])).trim());
   if (count !== table.rowCount) throw new Error(`SQLite table ${table.table} contains ${count} rows; manifest expects ${table.rowCount}.`);
 }
 
@@ -91,16 +91,6 @@ async function assertHash(path, expected, label) {
   if (actual !== expected) throw new Error(`${label} checksum mismatch.`);
 }
 
-function sha256File(path) {
-  return new Promise((resolvePromise, reject) => {
-    const hash = createHash("sha256");
-    const stream = createReadStream(path);
-    stream.on("data", (chunk) => hash.update(chunk));
-    stream.on("error", reject);
-    stream.on("end", () => resolvePromise(hash.digest("hex")));
-  });
-}
-
 async function countLines(path) {
   let count = 0;
   for await (const chunk of createReadStream(path)) for (const byte of chunk) if (byte === 10) count += 1;
@@ -117,23 +107,4 @@ async function listFiles(root, directory = root) {
     else throw new Error(`Unexpected non-file object in R2 mirror: ${path}`);
   }
   return paths;
-}
-
-function quoteIdentifier(value) {
-  return `"${String(value).replaceAll('"', '""')}"`;
-}
-
-function runCommand(command, arguments_) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(command, arguments_, { stdio: ["ignore", "pipe", "pipe"] });
-    const stdout = [];
-    const stderr = [];
-    child.stdout.on("data", (chunk) => stdout.push(chunk));
-    child.stderr.on("data", (chunk) => stderr.push(chunk));
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code === 0) resolvePromise(Buffer.concat(stdout).toString("utf8"));
-      else reject(new Error(`${command} failed (${code}): ${Buffer.concat(stderr).toString("utf8").trim()}`));
-    });
-  });
 }

@@ -73,3 +73,10 @@ export function requireDm(context: { participant: CommandParticipant }): Command
     ? null
     : commandError("This action requires the DM role.", 403);
 }
+
+export async function success(
+  { services }: Pick<CommandContext, "services">,
+  payload: Record<string, unknown>,
+): Promise<CommandOutcome> {
+  return { payload: { ...payload, state: await services.loadState() } };
+}

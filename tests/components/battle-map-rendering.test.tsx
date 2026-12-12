@@ -1,89 +1,18 @@
+import { createEncounter, createToken } from "../fixtures/encounter";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { drawMap, type BattleMapViewport } from "@/app/battle-map-renderer";
 import { renderMapPackageToContext } from "@/app/map-scene-renderer";
 import { useMapAssets } from "@/app/use-map-assets";
-import { battleMapAnimationIsActive } from "@/shared/battle-map-animation";
 import type { EncounterState, ParticipantSession, SharedToken } from "@/shared/contracts";
 import type { MapPackage } from "@/shared/map-package";
 import { SPELL_CONE_ART, SPELL_CONE_HANDLE_RADIUS_PX, SPELL_EFFECT_KIND } from "@/shared/spell-effects";
-import { layoutTokenLabels, type LabelRectangle, type TokenLabelRequest } from "@/shared/token-label-layout";
 
 const participant: ParticipantSession = { id: "player-1", name: "Dan", role: "player", sessionSecret: "secret" };
 const viewport: BattleMapViewport = { zoom: 1, centerX: 12, centerY: 8, mapKey: "empty:24x16", fit: false };
 
-function createToken(overrides: Partial<SharedToken> = {}): SharedToken {
-  return {
-    id: "token-1",
-    name: "Dar'eleth",
-    artAsset: null,
-    kind: "character",
-    size: "medium",
-    speed: 30,
-    flySpeed: null,
-    swimSpeed: null,
-    climbSpeed: null,
-    burrowSpeed: null,
-    armorClass: 16,
-    hp: 24,
-    maxHp: 24,
-    temporaryHp: 0,
-    healthState: "unharmed",
-    hidden: false,
-    summonerTokenId: null,
-    initiative: 15,
-    initiativeGroupId: null,
-    initiativeOrder: 0,
-    turnComplete: false,
-    altitude: 0,
-    movementUsed: 0,
-    movementOrigin: null,
-    effects: [],
-    controller: { name: "Dan" },
-    controlledByViewer: true,
-    x: 6,
-    y: 6,
-    ...overrides,
-  };
-}
-
 function createState(tokens: SharedToken[] = [], mapPackage: MapPackage | null = null): EncounterState {
-  return {
-    encounter: {
-      code: "TEST",
-      name: "Test encounter",
-      dmBriefing: null,
-      version: 1,
-      status: "active",
-      mapPackage,
-      mapDraft: null,
-      draftUpdatedAt: null,
-      currentRound: 1,
-      activeInitiativeOrder: 0,
-      strictMovement: false,
-      fogVisibility: { mode: "off", polygons: [] },
-      updatedAt: 1,
-    },
-    grid: { width: 24, height: 16, feetPerCell: 5 },
-    viewer: { id: participant.id, role: participant.role },
-    combatActions: [],
-    combatRolls: [],
-    damageProposals: [],
-    undo: { available: 0, redoAvailable: 0, lastAction: null, nextRedoAction: null },
-    tokens,
-    annotations: [],
-    chatMessages: [],
-    handouts: [],
-    mapImages: [],
-    availableArt: [],
-  };
-}
-
-function rectanglesOverlap(left: LabelRectangle, right: LabelRectangle): boolean {
-  return left.x < right.x + right.width
-    && left.x + left.width > right.x
-    && left.y < right.y + right.height
-    && left.y + left.height > right.y;
+  return createEncounter(participant, tokens, { mapPackage });
 }
 
 function contextMock() {
@@ -95,80 +24,22 @@ function contextMock() {
     fill: vi.fn(), stroke: vi.fn(), strokeRect: vi.fn(), roundRect: vi.fn(), setLineDash: vi.fn(),
     fillText: vi.fn(), strokeText: vi.fn(),
     measureText: vi.fn((text: string) => ({ width: text.length * 6 })),
+    createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
     createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
   } as unknown as CanvasRenderingContext2D;
 }
 
-describe("battle-map animation decisions", () => {
-  it("keeps generic spell shapes static while dedicated spells and token VFX animate", () => {
-    const generic = createToken({ id: "generic", kind: SPELL_EFFECT_KIND, artAsset: "shape:generic-circle" });
-    expect(battleMapAnimationIsActive({ annotations: [], tokens: [generic], pingStartedAt: new Map(), spellPlacementArt: null, now: 1_000 })).toBe(false);
-
-    const dedicated = createToken({ id: "moonbeam", kind: SPELL_EFFECT_KIND, artAsset: "/assets/spells/moonbeam-vfx-source.png" });
-    expect(battleMapAnimationIsActive({ annotations: [], tokens: [dedicated], pingStartedAt: new Map(), spellPlacementArt: null, now: 1_000 })).toBe(true);
-
-    const blessed = createToken({ effects: [{ id: "effect-1", name: "Bless", type: "buff", durationRounds: null, expiresRound: null, reminderTiming: "", due: false }] });
-    expect(battleMapAnimationIsActive({ annotations: [], tokens: [blessed], pingStartedAt: new Map(), spellPlacementArt: null, now: 1_000 })).toBe(true);
-  });
-
-  it("expires transient annotation animation from authoritative timing", () => {
-    const ping = { id: "ping-1", type: "ping", x: 1, y: 1, x2: null, y2: null, color: "#fff", label: null, createdBy: "Dan", expiresAt: 2_260 } as const;
-    expect(battleMapAnimationIsActive({ annotations: [ping], tokens: [], pingStartedAt: new Map([[ping.id, 1_000]]), spellPlacementArt: null, now: 1_500 })).toBe(true);
-    expect(battleMapAnimationIsActive({ annotations: [ping], tokens: [], pingStartedAt: new Map([[ping.id, 1_000]]), spellPlacementArt: null, now: 2_260 })).toBe(false);
-  });
-});
-
-describe("token label layout", () => {
-  const bounds = { x: 0, y: 0, width: 320, height: 220 };
-  const request = (tokenId: string, tokenX: number, tokenY: number, overrides: Partial<TokenLabelRequest> = {}): TokenLabelRequest => ({
-    tokenId,
-    text: `Long ${tokenId}`,
-    tokenX,
-    tokenY,
-    radius: 20,
-    width: 88,
-    height: 18,
-    priority: 0,
-    selected: false,
-    ...overrides,
-  });
-
-  it("places crowded labels without overlap and remains stable across input order", () => {
-    const requests = [request("c", 155, 105), request("a", 140, 100, { selected: true, priority: 300 }), request("b", 170, 100, { priority: 200 })];
-    const obstacles = requests.map((item) => ({ tokenId: item.tokenId, x: item.tokenX, y: item.tokenY, radius: item.radius }));
-    const forward = layoutTokenLabels(requests, obstacles, bounds);
-    const reversed = layoutTokenLabels([...requests].reverse(), obstacles, bounds);
-
-    expect(forward.map(({ tokenId, anchor }) => ({ tokenId, anchor }))).toEqual(reversed.map(({ tokenId, anchor }) => ({ tokenId, anchor })));
-    expect(forward.some((placement) => placement.tokenId === "a")).toBe(true);
-    for (let index = 0; index < forward.length; index += 1) {
-      for (let other = index + 1; other < forward.length; other += 1) expect(rectanglesOverlap(forward[index], forward[other])).toBe(false);
-    }
-  });
-
-  it("keeps the selected edge label visible and suppresses lower-priority overflow", () => {
-    const requests = Array.from({ length: 10 }, (_, index) => request(`token-${index}`, 8, 8, {
-      selected: index === 0,
-      priority: index === 0 ? 300 : 0,
-    }));
-    const placements = layoutTokenLabels(requests, [], { x: 0, y: 0, width: 140, height: 90 });
-    const selected = placements.find((placement) => placement.tokenId === "token-0");
-
-    expect(selected).toBeDefined();
-    expect(selected!.x).toBeGreaterThanOrEqual(0);
-    expect(selected!.y).toBeGreaterThanOrEqual(0);
-    expect(selected!.x + selected!.width).toBeLessThanOrEqual(140);
-    expect(selected!.y + selected!.height).toBeLessThanOrEqual(90);
-    expect(placements.length).toBeLessThan(requests.length);
-  });
-});
+function mockCanvas(width: number, height: number) {
+  const context = contextMock();
+  const canvas = document.createElement("canvas");
+  Object.defineProperty(canvas, "getBoundingClientRect", { value: () => ({ left: 0, top: 0, width, height }) });
+  Object.defineProperty(canvas, "getContext", { value: () => context });
+  return { context, canvas };
+}
 
 describe("executable canvas adapters", () => {
   it("draws only a two-cell centerline for a hidden cone's projected hint", () => {
-    const context = contextMock();
-    const canvas = document.createElement("canvas");
-    Object.defineProperty(canvas, "getBoundingClientRect", { value: () => ({ left: 0, top: 0, width: 1200, height: 800 }) });
-    Object.defineProperty(canvas, "getContext", { value: () => context });
+    const { context, canvas } = mockCanvas(1200, 800);
     const state = { ...createState(), spellConeHints: [{ x: 6, y: 6, directionDegrees: 90 }] };
     drawMap(canvas, state, null, null, null, null, participant, null, new Map(), viewport, new Map(), 1_000, null, null, 0.4, true, true, null, null, null);
     expect(context.moveTo).toHaveBeenCalledWith(300, 300);
@@ -177,10 +48,7 @@ describe("executable canvas adapters", () => {
   });
 
   it("paints both handles at the forward corners of the local cone rotation preview", () => {
-    const context = contextMock();
-    const canvas = document.createElement("canvas");
-    Object.defineProperty(canvas, "getBoundingClientRect", { value: () => ({ left: 0, top: 0, width: 1200, height: 800 }) });
-    Object.defineProperty(canvas, "getContext", { value: () => context });
+    const { context, canvas } = mockCanvas(1200, 800);
     const cone = createToken({ kind: SPELL_EFFECT_KIND, artAsset: SPELL_CONE_ART });
     const preview = { tokenId: cone.id, x: cone.x, y: cone.y, altitude: 0, spellConeDirection: 180 };
 
@@ -196,10 +64,7 @@ describe("executable canvas adapters", () => {
   });
 
   it("paints a high-contrast keyboard cursor on the real map canvas", () => {
-    const context = contextMock();
-    const canvas = document.createElement("canvas");
-    Object.defineProperty(canvas, "getBoundingClientRect", { value: () => ({ left: 0, top: 0, width: 800, height: 500 }) });
-    Object.defineProperty(canvas, "getContext", { value: () => context });
+    const { context, canvas } = mockCanvas(800, 500);
 
     drawMap(canvas, createState(), null, null, null, null, participant, null, new Map(), viewport, new Map(), 1_000, null, null, 0.4, true, true, null, null, { x: 12, y: 8 });
 
@@ -208,19 +73,31 @@ describe("executable canvas adapters", () => {
   });
 
   it("draws collision-laid-out names through the real battle-map renderer", () => {
-    const context = contextMock();
-    const canvas = document.createElement("canvas");
-    Object.defineProperty(canvas, "getBoundingClientRect", { value: () => ({ left: 0, top: 0, width: 800, height: 500 }) });
-    Object.defineProperty(canvas, "getContext", { value: () => context });
+    const { context, canvas } = mockCanvas(800, 500);
     const selected = createToken({ id: "selected", name: "Selected Hero", x: 10, y: 8 });
     const crowded = createToken({ id: "crowded", name: "Crowded Monster", size: "large", controller: { name: "Kevin" }, controlledByViewer: false, x: 10.25, y: 8 });
 
     drawMap(canvas, createState([crowded, selected]), null, null, null, null, participant, null, new Map(), viewport, new Map(), 1_000, selected.id, null, 0.4, true, true, null, null, null);
 
     expect(context.fillText).toHaveBeenCalledWith("Selected Hero", expect.any(Number), expect.any(Number));
-    const labelRects = vi.mocked(context.roundRect).mock.calls.map(([x, y, width, height]) => ({ x: Number(x), y: Number(y), width: Number(width), height: Number(height) }));
-    for (let index = 0; index < labelRects.length; index += 1) {
-      for (let other = index + 1; other < labelRects.length; other += 1) expect(rectanglesOverlap(labelRects[index], labelRects[other])).toBe(false);
+    const rectangles = vi.mocked(context.roundRect).mock.calls;
+    expect(rectangles).toHaveLength(2);
+    const [[x, y, width, height], [x2, y2, width2, height2]] = rectangles;
+    expect(x + width <= x2 || x2 + width2 <= x || y + height <= y2 || y2 + height2 <= y).toBe(true);
+  });
+
+  it("keeps a selected name on screen when a crowd blocks the corner", () => {
+    const { canvas, context } = mockCanvas(1200, 800);
+    const tokens = Array.from({ length: 12 }, (_, i) => createToken({
+      id: String(i), name: `Character ${i}`, x: i % 3 + 0.5, y: Math.floor(i / 3) + 0.5,
+    }));
+    drawMap(canvas, createState(tokens), null, null, null, null, participant, null, new Map(), viewport, new Map(), 1_000, "0", null, 0.4, true, true, null, null, null);
+    const labels = vi.mocked(context.fillText).mock.calls.filter(([name]) => name.startsWith("Character"));
+    expect(labels[0][0]).toBe("Character 0");
+    expect(labels[0][1]).toBeGreaterThanOrEqual(context.measureText("Character 0").width / 2);
+    expect(labels.length).toBeLessThan(tokens.length);
+    for (const [x, y, w, h] of vi.mocked(context.roundRect).mock.calls) {
+      expect(x >= 0 && y >= 0 && x + w <= 1200 && y + h <= 800).toBe(true);
     }
   });
 
@@ -228,10 +105,7 @@ describe("executable canvas adapters", () => {
     const originalDescriptor = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
     Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 3 });
     try {
-      const context = contextMock();
-      const canvas = document.createElement("canvas");
-      Object.defineProperty(canvas, "getBoundingClientRect", { value: () => ({ left: 0, top: 0, width: 400, height: 240 }) });
-      Object.defineProperty(canvas, "getContext", { value: () => context });
+      const { context, canvas } = mockCanvas(400, 240);
 
       drawMap(canvas, createState(), null, null, null, null, participant, null, new Map(), viewport, new Map(), 1_000, null, null, 0.4, true, true, null, null, null);
 
@@ -332,6 +206,8 @@ describe("useMapAssets", () => {
   });
 
   function renderAssets(initialState: EncounterState, canvas: HTMLCanvasElement | null = null) {
+    const canvasRef = { current: canvas };
+    const pingStartedAtRef = { current: new Map(initialState.annotations.map((a) => [a.id, Date.now()])) };
     const inputs = (state: EncounterState): Parameters<typeof useMapAssets>[0] => ({
       active: true,
       state,
@@ -349,10 +225,11 @@ describe("useMapAssets", () => {
       sharedFogPreview: null,
       selectedSharedFogVertex: null,
       keyboardCursor: null,
-      pingStartedAtRef: { current: new Map() },
-      canvasRef: { current: canvas },
+      pingStartedAtRef,
+      canvasRef,
     });
-    return renderHook(({ state }) => useMapAssets(inputs(state)), { initialProps: { state: initialState } });
+    const initialProps: { state: EncounterState; active?: boolean } = { state: initialState };
+    return renderHook(({ state, active = true }) => useMapAssets({ ...inputs(state), active }), { initialProps });
   }
 
   it("retains unchanged token images across authoritative array replacement and loads only additions", async () => {
@@ -402,11 +279,8 @@ describe("useMapAssets", () => {
   });
 
   it("coalesces resize paints into an animation frame and cleans up the observer", () => {
-    const context = contextMock();
     const parent = document.createElement("div");
-    const canvas = document.createElement("canvas");
-    Object.defineProperty(canvas, "getBoundingClientRect", { value: () => ({ left: 0, top: 0, width: 800, height: 500 }) });
-    Object.defineProperty(canvas, "getContext", { value: () => context });
+    const { context, canvas } = mockCanvas(800, 500);
     Object.defineProperty(canvas, "parentElement", { value: parent });
 
     let resizeCallback: ResizeObserverCallback | null = null;
@@ -421,6 +295,8 @@ describe("useMapAssets", () => {
 
     const view = renderAssets(createState(), canvas);
     expect(observe).toHaveBeenCalledWith(parent);
+    view.rerender({ state: createState([createToken()]) });
+    expect(observe).toHaveBeenCalledOnce();
     const paintsBeforeResize = vi.mocked(context.clearRect).mock.calls.length;
 
     act(() => resizeCallback?.([], {} as ResizeObserver));
@@ -439,9 +315,57 @@ describe("useMapAssets", () => {
     expect(requestAnimationFrame).not.toHaveBeenCalled();
   });
 
-  it("schedules animation for dedicated spell artwork", () => {
-    renderAssets(createState([createToken({ kind: SPELL_EFFECT_KIND, artAsset: "/assets/spells/magic-circle-vfx.png" })]));
+  it("paints the last frame to clear pings and spotlights, then stops", () => {
+    const { canvas, context } = mockCanvas(1200, 800);
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      const state = createState();
+      state.annotations = (["ping", "spotlight", "neon-spotlight"] as const).map((type) => ({
+        id: type, type, x: 6, y: 6, x2: null, y2: null, label: null, color: "#ffffff", createdBy: "Dan", expiresAt: 6_500,
+      }));
+      renderAssets(state, canvas);
+      expect(context.arc).toHaveBeenCalledWith(300, 300, 6, 0, Math.PI * 2);
+      expect(context.createLinearGradient).toHaveBeenCalled();
+      expect(context.fillText).toHaveBeenCalledWith("LOOK HERE!", expect.any(Number), expect.any(Number));
+      const frames = vi.mocked(requestAnimationFrame).mock.calls;
+      now.mockReturnValue(3_000);
+      vi.mocked(context.arc).mockClear();
+      act(() => frames[0][0](50));
+      expect(context.arc).not.toHaveBeenCalledWith(300, 300, 6, 0, Math.PI * 2);
+      now.mockReturnValue(6_500);
+      vi.mocked(context.fillText).mockClear();
+      act(() => frames[1][0](100));
+      expect(context.clearRect).toHaveBeenCalledTimes(3);
+      expect(context.fillText).not.toHaveBeenCalled();
+      expect(frames).toHaveLength(2);
+    } finally { now.mockRestore(); }
+  });
+
+  it("animates attached effects without a spell and stops after removal", () => {
+    const { canvas, context } = mockCanvas(1200, 800);
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+    const effects = ["Bless", "Haste"].map((name) => ({
+      name, id: name, type: "buff", durationRounds: null, expiresRound: null, reminderTiming: "", due: false,
+    }));
+    const view = renderAssets(createState([createToken({ effects })]), canvas);
     expect(requestAnimationFrame).toHaveBeenCalledOnce();
+    const animated = vi.mocked(context.arc).mock.calls.length;
+    vi.mocked(context.arc).mockClear();
+    view.rerender({ state: createState([createToken()]) });
+    expect(vi.mocked(context.arc).mock.calls.length).toBeLessThan(animated);
+    expect(cancelAnimationFrame).toHaveBeenCalledWith(1);
+    expect(requestAnimationFrame).toHaveBeenCalledOnce();
+  });
+
+  it("stops live animation during setup and resumes on return", () => {
+    const state = createState([createToken({ kind: SPELL_EFFECT_KIND, artAsset: "/assets/spells/magic-circle-vfx.png" })]);
+    const view = renderAssets(state);
+    view.rerender({ state, active: false });
+    expect(cancelAnimationFrame).toHaveBeenCalledWith(1);
+    expect(requestAnimationFrame).toHaveBeenCalledOnce();
+    view.rerender({ state });
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(2);
   });
 
   it("honors reduced motion without starting a frame loop", () => {

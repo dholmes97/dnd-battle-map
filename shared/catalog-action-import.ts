@@ -1,3 +1,4 @@
+import { cleanText } from "./input.ts";
 import { validateCombatActionValues, type CombatActionValues } from "./combat-rolling.ts";
 import { MAX_COMBAT_ACTIONS_PER_OWNER } from "./resource-limits.ts";
 
@@ -61,10 +62,6 @@ export function catalogActionId(creatureId: string, name: string, sourceActionIn
 
 function cleanId(value: unknown, maximum: number): string {
   return typeof value === "string" && /^[a-z0-9][a-z0-9-]*$/.test(value) && value.length <= maximum ? value : "";
-}
-
-function cleanText(value: unknown, maximum: number): string {
-  return typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, maximum) : "";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

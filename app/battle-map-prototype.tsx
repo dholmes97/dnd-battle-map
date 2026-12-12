@@ -12,7 +12,8 @@ import MapWorkshop from "@/app/map-workshop";
 import {
   PING_DURATION_MS,
   SPOTLIGHT_DURATION_MS,
-} from "@/app/battle-map-renderer";
+} from "@/shared/battle-map-animation";
+import { placementName, placementToken } from "@/shared/token-placement";
 import { battleMapApi as api } from "@/app/battle-map-api";
 import { useEncounterSync } from "@/app/use-encounter-sync";
 import {
@@ -60,7 +61,6 @@ import { adjudicatedDamage, transitionDamageWithTemporaryHp } from "@/shared/com
 import { commandRequest } from "@/shared/command-parser.ts";
 import { buildRosterRows } from "@/shared/initiative-domain.ts";
 import {
-  DEFAULT_SPELL_CONE,
   SPELL_EFFECT_KIND,
   spellEffectByArt,
   type SpellEffectDefinition,
@@ -341,7 +341,7 @@ export default function BattleMapPrototype() {
     return () => { active = false; };
   }, [loadCampaigns]);
 
-  const join = async (identity: JoinIdentity, campaign: CampaignAccessSummary, code: string, destination: "map" | "setup" = "map") => {
+  const join = async (campaign: CampaignAccessSummary, code: string, destination: "map" | "setup" = "map") => {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), JOIN_TIMEOUT_MS);
     enablePingAudio();
@@ -481,9 +481,8 @@ export default function BattleMapPrototype() {
       setError("Your character is not available in this scenario, so a summon cannot be placed.");
       return;
     }
-    const matchingCount = state.tokens.filter((token) => token.artAsset === creature.artAsset).length;
-    const name = matchingCount === 0 ? creature.name : `${creature.name} ${matchingCount + 1}`;
-    const summoner = effectivePlacementSummonerId ? state.tokens.find((token) => token.id === effectivePlacementSummonerId) : null;
+    const name = placementName(state.tokens, creature);
+    const summoner = state.tokens.find((token) => token.id === effectivePlacementSummonerId);
     await createTokenOptimistically<{ tokenId: string; state: EncounterState }, "create-token">(
       "create-token",
       {
@@ -504,37 +503,7 @@ export default function BattleMapPrototype() {
         x: point.x,
         y: point.y,
       },
-      (temporaryId) => ({
-        id: temporaryId,
-        name,
-        artAsset: creature.artAsset,
-        kind: effectivePlacementSummonerId ? "summon" : "monster",
-        size: creature.size,
-        speed: creature.defaultSpeed,
-        flySpeed: creature.speeds.fly,
-        swimSpeed: creature.speeds.swim,
-        climbSpeed: creature.speeds.climb,
-        burrowSpeed: creature.speeds.burrow,
-        armorClass: creature.armorClass,
-        hp: creature.defaultHp,
-        maxHp: creature.defaultHp,
-        temporaryHp: 0,
-        healthState: null,
-        hidden: false,
-        summonerTokenId: effectivePlacementSummonerId || null,
-        initiative: summoner?.initiative ?? null,
-        initiativeGroupId: null,
-        initiativeOrder: summoner?.initiativeOrder ?? null,
-        turnComplete: false,
-        altitude: 0,
-        movementUsed: 0,
-        movementOrigin: null,
-        effects: [],
-        controller: summoner?.controller ?? { name: participant.name },
-        controlledByViewer: true,
-        x: point.x,
-        y: point.y,
-      }),
+      (temporaryId) => placementToken(temporaryId, { ...creature, name }, point, participant, summoner),
       `${name} placed at ${creature.defaultHp} HP.`,
       (confirmed) => setSelectedTokenId(confirmed.tokenId),
     );
@@ -549,9 +518,8 @@ export default function BattleMapPrototype() {
     // Spell placements are intentionally one-shot. Clear the armed palette
     // choice before the optimistic paint so rapid clicks cannot create copies.
     setArmedSpellId(null);
-    const matchingCount = state.tokens.filter((token) => token.kind === SPELL_EFFECT_KIND && token.artAsset === spell.artAsset).length;
-    const name = matchingCount === 0 ? spell.name : `${spell.name} ${matchingCount + 1}`;
-    const caster = effectivePlacementSummonerId ? state.tokens.find((token) => token.id === effectivePlacementSummonerId) : null;
+    const name = placementName(state.tokens, spell);
+    const caster = state.tokens.find((token) => token.id === effectivePlacementSummonerId);
     await createTokenOptimistically<{ tokenId: string; state: EncounterState }, "create-spell-effect">(
       "create-spell-effect",
       {
@@ -560,38 +528,7 @@ export default function BattleMapPrototype() {
         x: point.x,
         y: point.y,
       },
-      (temporaryId) => ({
-        id: temporaryId,
-        name,
-        artAsset: spell.artAsset,
-        kind: SPELL_EFFECT_KIND,
-        ...(spell.shape === "cone" ? { spellCone: DEFAULT_SPELL_CONE } : {}),
-        size: spell.size,
-        speed: 0,
-        flySpeed: null,
-        swimSpeed: null,
-        climbSpeed: null,
-        burrowSpeed: null,
-        armorClass: null,
-        hp: null,
-        maxHp: null,
-        temporaryHp: 0,
-        healthState: null,
-        hidden: spell.shape === "cone" && participant.role === "dm",
-        summonerTokenId: effectivePlacementSummonerId || null,
-        initiative: caster?.initiative ?? null,
-        initiativeGroupId: null,
-        initiativeOrder: caster?.initiativeOrder ?? null,
-        turnComplete: false,
-        altitude: 0,
-        movementUsed: 0,
-        movementOrigin: null,
-        effects: [],
-        controller: caster?.controller ?? { name: participant.name },
-        controlledByViewer: true,
-        x: point.x,
-        y: point.y,
-      }),
+      (temporaryId) => placementToken(temporaryId, { ...spell, name }, point, participant, caster),
       `${spell.name} manifested.`,
       (confirmed) => setSelectedTokenId(confirmed.tokenId),
     );
@@ -803,7 +740,7 @@ export default function BattleMapPrototype() {
     void loadCampaigns({ preserveCurrent: true });
   };
 
-  if (appView === "campaigns") {
+  if (appView === "campaigns" || (appView === "dashboard" && !selectedCampaign)) {
     return <CampaignList trash={trash} onRestore={(item) => void changeCampaignTrash(item)} identity={signedInIdentity} campaigns={campaigns} invitedIdentities={invitedIdentities} loading={campaignsLoading} mutationPending={campaignMutationPending} qaPending={qaPending} error={error} notice={notice}
       onEnterCampaign={(campaignId) => { setSelectedCampaignId(campaignId); setError(""); setAppView("dashboard"); }}
       onCreateCampaign={createCampaign}
@@ -816,8 +753,8 @@ export default function BattleMapPrototype() {
       identity={signedInIdentity} campaign={selectedCampaign} invitedIdentities={invitedIdentities} loading={campaignsLoading}
       openingCode={openingCode} openingDestination={openingDestination} renamingCode={renamingScenarioCode} error={error} notice={notice} creating={creatingScenarioFromHome}
       campaignMutationPending={campaignMutationPending}
-      onOpenEncounter={(code) => void join(signedInIdentity, selectedCampaign, code, "map")}
-      onSetupEncounter={(code) => void join(signedInIdentity, selectedCampaign, code, "setup")}
+      onOpenEncounter={(code) => void join(selectedCampaign, code, "map")}
+      onSetupEncounter={(code) => void join(selectedCampaign, code, "setup")}
       onCreateEncounter={createScenarioFromHome}
       onRenameEncounter={renameScenarioFromHome}
       onRenameCampaign={renameCampaign}
@@ -839,14 +776,6 @@ export default function BattleMapPrototype() {
       onBackToCampaigns={() => { setError(""); setNotice(""); setAppView("campaigns"); }}
       onSignOut={() => void signOut()}
     />;
-  }
-
-  if (appView === "dashboard") {
-    return <CampaignList trash={trash} onRestore={(item) => void changeCampaignTrash(item)} identity={signedInIdentity} campaigns={campaigns} invitedIdentities={invitedIdentities} loading={campaignsLoading} mutationPending={campaignMutationPending} qaPending={qaPending} error={error} notice={notice}
-      onEnterCampaign={(campaignId) => { setSelectedCampaignId(campaignId); setError(""); setAppView("dashboard"); }}
-      onCreateCampaign={createCampaign}
-      onLaunchQa={(persona) => void launchQaSession(persona)} onResetQa={() => void resetQaFixture()}
-      onSignOut={() => void signOut()} />;
   }
 
   if (!participant || !state) return null;

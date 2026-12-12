@@ -2,11 +2,11 @@ import type { SharedAnnotation, SharedToken } from "./contracts";
 import { SPELL_EFFECT_KIND, spellEffectByArt } from "./spell-effects.ts";
 
 const PING_PULSE_COUNT = 3;
-const PING_PULSE_MS = 420;
+export const PING_PULSE_MS = 420;
 export const PING_DURATION_MS = PING_PULSE_COUNT * PING_PULSE_MS;
 export const SPOTLIGHT_DURATION_MS = 6_500;
 
-function tokenHasEffect(token: SharedToken, effectName: string): boolean {
+export function tokenHasEffect(token: SharedToken, effectName: string): boolean {
   const normalizedName = effectName.trim().toLocaleLowerCase();
   return token.effects.some((effect) => effect.name.trim().toLocaleLowerCase() === normalizedName);
 }

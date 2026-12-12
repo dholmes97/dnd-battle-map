@@ -1,46 +1,22 @@
+import { createEncounter, createToken } from "../fixtures/encounter";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { EncounterSidebar } from "@/app/encounter-sidebar";
 import type { TokenControls } from "@/app/use-token-controls";
-import type { EncounterState, ParticipantSession, SharedToken } from "@/shared/contracts";
+import type { ParticipantSession, SharedToken } from "@/shared/contracts";
 import { spellEffectById, type SpellEffectDefinition } from "@/shared/spell-effects";
 
 const participant: ParticipantSession = { id: "player-dan", name: "Dan", role: "player", sessionSecret: "session-secret" };
 
 function tokenWithInitiative(initiative: number | null): SharedToken {
-  return {
-    id: "token-dar",
-    name: "Dar'eleth",
-    artAsset: null,
-    kind: "character",
-    size: "medium",
-    speed: 30,
-    flySpeed: null,
-    swimSpeed: null,
-    climbSpeed: null,
-    burrowSpeed: null,
-    armorClass: 18,
-    hp: 42,
-    maxHp: 42,
-    temporaryHp: 0,
-    healthState: "unharmed",
-    hidden: false,
-    summonerTokenId: null,
-    initiative,
-    initiativeGroupId: null,
-    initiativeOrder: initiative === null ? null : 0,
-    turnComplete: false,
-    altitude: 0,
-    movementUsed: 0,
-    movementOrigin: null,
-    effects: [],
-    controller: { name: "Dan" },
-    controlledByViewer: true,
-    x: 4,
-    y: 4,
-  };
+  return createToken({
+    id: "token-dar", armorClass: 18, hp: 42, maxHp: 42, x: 4, y: 4,
+    initiative, initiativeOrder: initiative === null ? null : 0,
+  });
 }
+
+const setup = { name: "Test", status: "setup", currentRound: 0, activeInitiativeOrder: null } as const;
 
 function tokenControls(hpAmount = "5") {
   return {
@@ -58,11 +34,7 @@ function tokenControls(hpAmount = "5") {
 function renderSidebar(initiative: number | null, controlledByViewer = true, selectedOverride: SharedToken | null = null, selectedSpell: SpellEffectDefinition | null = null, hpAmount = "5") {
   const token = { ...tokenWithInitiative(initiative), controlledByViewer };
   const selectedToken = selectedOverride ?? token;
-  const state = {
-    encounter: { code: "TEST", name: "Test", dmBriefing: null, version: 1, status: "setup", mapPackage: null, mapDraft: null, draftUpdatedAt: null, currentRound: 0, activeInitiativeOrder: null, strictMovement: false, fogVisibility: { mode: "off", polygons: [] }, updatedAt: 1 },
-    grid: { width: 24, height: 16, feetPerCell: 5 }, viewer: { id: participant.id, role: participant.role }, combatActions: [], combatRolls: [], damageProposals: [], undo: { available: 0, redoAvailable: 0, lastAction: null, nextRedoAction: null },
-    tokens: selectedToken.id === token.id ? [token] : [token, selectedToken], annotations: [], chatMessages: [], handouts: [], mapImages: [], availableArt: [],
-  } as EncounterState;
+  const state = createEncounter(participant, selectedToken.id === token.id ? [token] : [token, selectedToken], setup);
   const controls = tokenControls(hpAmount);
   const onSelectToken = vi.fn();
   const props: Parameters<typeof EncounterSidebar>[0] = {
@@ -75,15 +47,11 @@ function renderSidebar(initiative: number | null, controlledByViewer = true, sel
   return { controls, onSelectToken, token };
 }
 
-function dmSidebarProps(tokens: SharedToken[], selectedToken: SharedToken | null = tokens[0] ?? null): Parameters<typeof EncounterSidebar>[0] {
+function dmSidebarProps(tokens: SharedToken[], selectedToken: SharedToken | null = tokens[0] ?? null, inCombat = true): Parameters<typeof EncounterSidebar>[0] {
   const dm: ParticipantSession = { id: "dm-kevin", name: "Kevin", role: "dm", sessionSecret: "session-secret" };
-  const state = {
-    encounter: { code: "TEST", name: "Test", dmBriefing: null, version: 1, status: "active", mapPackage: null, mapDraft: null, draftUpdatedAt: null, currentRound: 1, activeInitiativeOrder: 0, strictMovement: false, fogVisibility: { mode: "off", polygons: [] }, updatedAt: 1 },
-    grid: { width: 24, height: 16, feetPerCell: 5 }, viewer: { id: dm.id, role: dm.role }, combatActions: [], combatRolls: [], damageProposals: [], undo: { available: 0, redoAvailable: 0, lastAction: null, nextRedoAction: null },
-    tokens, annotations: [], chatMessages: [], handouts: [], mapImages: [], availableArt: [],
-  } as EncounterState;
+  const state = createEncounter(dm, tokens, inCombat ? { name: "Test" } : setup);
   return {
-    participant: dm, state, hidden: false, inCombat: true, rosterRows: tokens.map((token) => ({ type: "token" as const, token, grouped: false })), selectedToken, selectedSpell: null, selectedMapNote: null,
+    participant: dm, state, hidden: false, inCombat, rosterRows: tokens.map((token) => ({ type: "token" as const, token, grouped: false })), selectedToken, selectedSpell: null, selectedMapNote: null,
     activeOwnTurnToken: null, activeOwnTurnIsGroup: false, encounterAction: null, controls: tokenControls(),
     onToggleGroup: vi.fn(), onSelectToken: vi.fn(), onBeginAttack: vi.fn(), onCloseMapNote: vi.fn(), onResizeSpell: vi.fn(), onDeleteToken: vi.fn(), canMoveToken: () => true,
     onHideToken: vi.fn(), onEndTurn: vi.fn(), onStartOrRestart: vi.fn(), onAdvanceTurn: vi.fn(), onPauseOrResume: vi.fn(), onRequestReset: vi.fn(),
@@ -111,7 +79,7 @@ describe("EncounterSidebar initiative disclosure", () => {
     expect(controls.saveAltitude).toHaveBeenCalled();
   });
 
-  it("keeps temporary HP available while combat rolling is off", () => {
+  it("keeps temporary HP available alongside current HP", () => {
     renderSidebar(17);
     const input = screen.getByRole("textbox", { name: "Dar'eleth temporary HP" });
     expect(input.closest(".token-meta")).toBeTruthy();
@@ -285,18 +253,8 @@ describe("EncounterSidebar initiative disclosure", () => {
   it("does not repeat a grouped initiative beneath the roster row", async () => {
     const first = { ...tokenWithInitiative(6), id: "bat-1", name: "Cave Bat" };
     const second = { ...tokenWithInitiative(6), id: "bat-2", name: "Cave Bat" };
-    const state = {
-      encounter: { code: "TEST", name: "Test", dmBriefing: null, version: 1, status: "setup", mapPackage: null, mapDraft: null, draftUpdatedAt: null, currentRound: 0, activeInitiativeOrder: null, strictMovement: false, fogVisibility: { mode: "off", polygons: [] }, updatedAt: 1 },
-      grid: { width: 24, height: 16, feetPerCell: 5 }, viewer: { id: "dm-kevin", role: "dm" }, combatActions: [], combatRolls: [], damageProposals: [], undo: { available: 0, redoAvailable: 0, lastAction: null, nextRedoAction: null },
-      tokens: [first, second], annotations: [], chatMessages: [], handouts: [], mapImages: [], availableArt: [],
-    } as EncounterState;
-    const props: Parameters<typeof EncounterSidebar>[0] = {
-      participant: { id: "dm-kevin", name: "Kevin", role: "dm", sessionSecret: "session-secret" }, state, hidden: false, inCombat: false, rosterRows: [{ type: "group", key: "cave-bat", label: "Cave Bat", tokens: [first, second], expanded: false }], selectedToken: null, selectedSpell: null, selectedMapNote: null,
-      activeOwnTurnToken: null, activeOwnTurnIsGroup: false, encounterAction: null, controls: tokenControls(),
-      onToggleGroup: vi.fn(), onSelectToken: vi.fn(), onBeginAttack: vi.fn(), onCloseMapNote: vi.fn(), onResizeSpell: vi.fn(), onDeleteToken: vi.fn(), canMoveToken: () => true,
-      onHideToken: vi.fn(), onEndTurn: vi.fn(), onStartOrRestart: vi.fn(), onAdvanceTurn: vi.fn(), onPauseOrResume: vi.fn(), onRequestReset: vi.fn(),
-    };
-
+    const props = dmSidebarProps([first, second], null, false);
+    props.rosterRows = [{ type: "group", key: "cave-bat", label: "Cave Bat", tokens: [first, second], expanded: false }];
     render(<EncounterSidebar {...props} />);
 
     await userEvent.click(screen.getByRole("button", { name: "Edit initiative for Cave Bat group, currently 6" }));
@@ -309,23 +267,7 @@ describe("EncounterSidebar initiative disclosure", () => {
 
   it("does not offer pause or reset while combat is still in setup", () => {
     const token = tokenWithInitiative(17);
-    const state = {
-      encounter: { code: "TEST", name: "Test", dmBriefing: null, version: 1, status: "setup", mapPackage: null, mapDraft: null, draftUpdatedAt: null, currentRound: 0, activeInitiativeOrder: null, strictMovement: false, fogVisibility: { mode: "off", polygons: [] }, updatedAt: 1 },
-      grid: { width: 24, height: 16, feetPerCell: 5 }, viewer: { id: "dm-kevin", role: "dm" }, combatActions: [], combatRolls: [], damageProposals: [], undo: { available: 0, redoAvailable: 0, lastAction: null, nextRedoAction: null },
-      tokens: [token], annotations: [], chatMessages: [], handouts: [], mapImages: [], availableArt: [],
-    } as EncounterState;
-    const props: Parameters<typeof EncounterSidebar>[0] = {
-      participant: { id: "dm-kevin", name: "Kevin", role: "dm", sessionSecret: "session-secret" },
-      state, hidden: false, inCombat: false,
-      rosterRows: [{ type: "token", token, grouped: false }], selectedToken: null,
-      selectedSpell: null, selectedMapNote: null, activeOwnTurnToken: null,
-      activeOwnTurnIsGroup: false, encounterAction: null,
-      controls: tokenControls(), onToggleGroup: vi.fn(),
-      onSelectToken: vi.fn(), onBeginAttack: vi.fn(), onCloseMapNote: vi.fn(), onResizeSpell: vi.fn(),
-      onDeleteToken: vi.fn(), canMoveToken: () => true, onHideToken: vi.fn(),
-      onEndTurn: vi.fn(), onStartOrRestart: vi.fn(), onAdvanceTurn: vi.fn(),
-      onPauseOrResume: vi.fn(), onRequestReset: vi.fn(),
-    };
+    const props = dmSidebarProps([token], null, false);
     render(<EncounterSidebar {...props} />);
     expect((screen.getByRole("button", { name: "Pause combat" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Reset combat" }) as HTMLButtonElement).disabled).toBe(true);

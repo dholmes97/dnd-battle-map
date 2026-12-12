@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile, readdir } from 'node:fs/promises';
-import { Miniflare } from 'miniflare';
+import { withDatabase } from "./fixtures/d1.mjs";
 import { createD1ScenarioProvisioningRepository, createR2ScenarioProvisioningStorage } from '../worker/adapters/d1-scenario-provisioning-repository.ts';
 import { createScenarioProvisioningService } from '../worker/scenario-provisioning-service.ts';
 import { provisioningContext } from '../worker/adapters/d1-provisioning-access.ts';
@@ -23,13 +22,7 @@ function manifest(overrides = {}) {
 }
 
 test('campaign email preparation: delegation, first encounters, current parties, scoped revisions, conflicts and retries', async () => {
-  const mf = new Miniflare({ modules: true, script: 'export default {fetch(){return new Response("ok")}}', compatibilityDate: '2026-05-22', d1Databases: ['DB'], r2Buckets: ['MAP_ASSETS'] });
-  try {
-    const db = await mf.getD1Database('DB'), bucket = await mf.getR2Bucket('MAP_ASSETS');
-    const dir = new URL('../drizzle/', import.meta.url);
-    for (const name of (await readdir(dir)).filter((n) => /^\d{4}_.+\.sql$/.test(n)).sort()) {
-      for (const sql of (await readFile(new URL(name, dir), 'utf8')).split('--> statement-breakpoint').map((s) => s.trim()).filter(Boolean)) await db.prepare(sql).run();
-    }
+  await withDatabase(async (db, bucket) => {
     let id = 0, race = null;
     const racedDb = new Proxy(db, { get(target, key) {
       if (key === 'batch') return async (statements) => { if (race) { const run = race; race = null; await run(); } return db.batch(statements); };
@@ -107,5 +100,5 @@ test('campaign email preparation: delegation, first encounters, current parties,
     const body = JSON.stringify({ sender: 'uncletev@gmail.com', campaignId: 'campaign-second' });
     const response = await handleScenarioProvisioningApi(new Request('http://localhost/api/scenario-provisioning/context', { method: 'POST', headers: { authorization: `Bearer ${secret}`, 'content-length': String(Buffer.byteLength(body)) }, body }), env);
     assert.equal(response.status, 403);
-  } finally { await mf.dispose(); }
+  });
 });

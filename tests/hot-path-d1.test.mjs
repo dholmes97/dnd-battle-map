@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
-import { Miniflare } from "miniflare";
+import { withDatabase } from "./fixtures/d1.mjs";
 
 import { createD1ChatHandoutRepository } from "../worker/adapters/d1-chat-handout-repository.ts";
 import { createD1CombatRollRepository } from "../worker/adapters/d1-combat-roll-repository.ts";
+import { firstAvailableCode } from "../worker/adapters/d1-scenario-map-repository.ts";
+import { readProjection } from "../worker/adapters/d1-encounter-projection.ts";
+import { createD1InitiativeCombatRepository } from "../worker/adapters/d1-initiative-combat-repository.ts";
 import { createD1HistoryRepository } from "../worker/adapters/d1-history-repository.ts";
 import { createD1TokenEffectRepository } from "../worker/adapters/d1-token-effect-repository.ts";
 
 test("hot-path D1 adapters preserve encounter scope and participant ordering", async () => {
   await withDatabase(async (db) => {
+    assert.equal(await firstAvailableCode(db, ["EMBER-KEEP", "Z", "A"]), "Z");
+    assert.equal(await firstAvailableCode(db, ["EMBER-KEEP"]), null);
     const encounter = await db.prepare(
       `SELECT encounters.id, encounters.campaign_id FROM encounters
        JOIN tokens ON tokens.encounter_id = encounters.id
@@ -206,6 +210,21 @@ test("hot-path D1 adapters preserve encounter scope and participant ordering", a
     }
     assert.equal(await handouts.countHandoutReferences(encounter.id, "hot-handout"), 2);
     assert.equal(await handouts.countHandoutReferences("another-encounter", "hot-handout"), 0);
+    const header = await db.prepare("SELECT * FROM encounters WHERE id = ?").bind(encounter.id).first();
+    await handouts.writeChatMessage({
+      id: "private", encounterId: encounter.id, senderName: "Kevin", senderRole: "dm",
+      recipientName: "Barry", body: "Private clue", handoutId: null, showImmediately: false, createdAt: 23,
+    });
+    const player = await readProjection(db, header, { id: participant.id, name: "Dan", role: "player" });
+    const dm = await readProjection(db, header, { id: "dm", name: "Kevin", role: "dm" });
+    assert.equal(dm.handouts.find((row) => row.id === "hot-handout").message_count, 2);
+    assert.ok(dm.recentChatMessages.some((row) => row.id === "private"));
+    assert.equal(player.recentChatMessages.some((row) => row.id === "private"), false);
+    assert.deepEqual(player.handouts, []);
+    assert.equal(player.table.dm, dm.dungeonMaster.name);
+    assert.equal(player.mapImageRows.length, header.active_map_image_id ? 1 : 0);
+    assert.deepEqual(player.history.map((row) => row.id), ["action-hot-message-a"]);
+
     const deletable = await handouts.findDeletableHandout(encounter.id, "hot-handout");
     assert.ok(deletable);
     await handouts.markHandoutDeleted(encounter.id, deletable, 23);
@@ -217,25 +236,36 @@ test("hot-path D1 adapters preserve encounter scope and participant ordering", a
   });
 });
 
-async function withDatabase(run) {
-  const miniflare = new Miniflare({
-    modules: true,
-    script: "export default { fetch() { return new Response('ok') } }",
-    compatibilityDate: "2026-05-22",
-    d1Databases: ["DB"],
+test("initiative edits and history preserve the active leader, summon slot and other groups' movement", async () => {
+  await withDatabase(async (db) => {
+    const { id } = await db.prepare("SELECT id FROM encounters WHERE code = 'EMBER-KEEP'").first();
+    const repo = createD1InitiativeCombatRepository(db);
+    const [a, b, summon] = (await repo.listInitiativeTokens(id)).map((token) => token.id);
+    const read = (token) => repo.findToken(id, token);
+    await db.prepare("UPDATE tokens SET initiative = NULL, movement_used = 5 WHERE encounter_id = ?").bind(id).run();
+    await db.prepare("UPDATE tokens SET summoner_token_id = ? WHERE id = ?").bind(a, summon).run();
+    await repo.setInitiative(id, a, 15, 1);
+    await repo.setInitiative(id, b, 8, 1);
+    await repo.startCombat(id, [[a], [b]], 2);
+    assert.deepEqual(await repo.listOrders(id), [0, 1]);
+    assert.equal((await read(summon)).initiative_order, 0);
+    assert.equal((await read(summon)).movement_used, 0);
+    await db.prepare("UPDATE tokens SET movement_used = 10 WHERE id = ?").bind(summon).run();
+    await repo.setInitiativeGroup(id, [a, b], 20, "pack", 3);
+    await repo.rebuildOrders(id, [[a, b]], 0, 3);
+    assert.deepEqual(await repo.listOrders(id), [0]);
+    assert.equal((await read(summon)).movement_used, 10);
+    const replay = {
+      encounterId: id, activeLeaderIds: [b], actionType: "initiative_group_set", now: 4,
+      payload: { to: 20, groupId: "pack", members: [{ tokenId: a, from: 15 }, { tokenId: b, from: 8 }] },
+    };
+    assert.equal(await repo.replayHistoryAction({ ...replay, direction: "undo" }), 2);
+    assert.deepEqual(await repo.activeLeaderIds(id, 1), [b]);
+    assert.equal((await db.prepare("SELECT active_initiative_order FROM encounters WHERE id = ?").bind(id).first()).active_initiative_order, 1);
+    assert.equal(await repo.replayHistoryAction({ ...replay, direction: "redo" }), 2);
+    assert.equal((await read(b)).initiative_order, (await read(summon)).initiative_order);
+    await repo.setInitiative(id, b, 9, 5);
+    assert.equal(await repo.replayHistoryAction({ ...replay, direction: "undo" }), 0);
+    assert.equal((await read(a)).initiative, 20);
   });
-  try {
-    const db = await miniflare.getD1Database("DB");
-    const directory = new URL("../drizzle/", import.meta.url);
-    const migrations = (await readdir(directory)).filter((name) => /^\d{4}_.+\.sql$/.test(name)).sort();
-    for (const migration of migrations) {
-      const sql = await readFile(new URL(migration, directory), "utf8");
-      for (const statement of sql.split("--> statement-breakpoint").map((value) => value.trim()).filter(Boolean)) {
-        await db.prepare(statement).run();
-      }
-    }
-    await run(db);
-  } finally {
-    await miniflare.dispose();
-  }
-}
+});

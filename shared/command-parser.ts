@@ -1,6 +1,6 @@
 import { parseJournalEvent } from "./journal.ts";
 import { isCreatureSize } from "./creature-library.ts";
-import { parseMapPackage } from "./map-package.ts";
+import { readMapPackage } from "./map-package.ts";
 import { MAX_SPELL_CONE_RANGE_FEET, isSpellAreaSize, isSpellConeAngle, isSpellConeDirection, parseSpellCone, spellEffectById } from "./spell-effects.ts";
 import {
   ROLL_MODES,
@@ -10,7 +10,6 @@ import {
 } from "./combat-rolling.ts";
 import { MAX_INITIATIVE_GROUP_TOKENS, MAX_SHARED_FOG_INPUT_POINTS } from "./resource-limits.ts";
 import {
-  COMMAND_NAMES,
   isCommandName,
   type CommandName,
   type CommandPayload,
@@ -23,25 +22,6 @@ import {
 export type CommandParseResult =
   | { ok: true; request: CommandRequest }
   | { ok: false; error: "Unknown command." | "Invalid command payload." };
-
-const PARSED_COMMANDS = [
-  "journal", "send-chat-message", "delete-handout", "undo", "redo", "rename-scenario",
-  "create-scenario", "set-initiative", "set-initiative-group", "end-turn",
-  "advance-turn", "start-combat", "correct-turn", "save-map-draft",
-  "discard-map-draft", "apply-map-draft", "configure-encounter",
-  "set-strict-movement", "set-fog-mode", "set-vision-door-open",
-  "update-shared-fog", "create-spell-effect", "create-token",
-  "resize-spell-effect", "update-token", "apply-hp", "add-effect",
-  "remove-effect", "add-annotation", "remove-annotation", "clear-annotations",
-  "delete-token", "set-temporary-hp", "save-combat-action", "delete-combat-action",
-  "roll-attack", "release-attack-outcome", "roll-damage", "adjudicate-damage", "link-beyond20", "sync-beyond20-hp",
-] as const satisfies readonly CommandName[];
-
-export function commandParserCoverage(): { complete: boolean; missing: CommandName[] } {
-  const parsed = new Set<CommandName>(PARSED_COMMANDS);
-  const missing = COMMAND_NAMES.filter((command) => !parsed.has(command));
-  return { complete: missing.length === 0 && parsed.size === COMMAND_NAMES.length, missing };
-}
 
 export function commandRequest<Name extends CommandName>(
   command: Name,
@@ -111,7 +91,7 @@ function parseKnownCommand(command: CommandName, body: Record<string, unknown>):
         : null;
     case "save-map-draft":
     case "apply-map-draft": {
-      const mapPackage = parseSubmittedMap(body.mapPackage);
+      const mapPackage = readMapPackage(body.mapPackage);
       return mapPackage ? { command, payload: { mapPackage } } as CommandRequest : null;
     }
     case "configure-encounter":
@@ -382,12 +362,4 @@ function mapPoints(value: unknown): MapPoint[] | null {
     points.push({ x: entry.x, y: entry.y });
   }
   return points;
-}
-
-function parseSubmittedMap(value: unknown) {
-  try {
-    return parseMapPackage(typeof value === "string" ? JSON.parse(value) : value);
-  } catch {
-    return null;
-  }
 }
