@@ -105,6 +105,19 @@ deployed `DB` and `MAP_ASSETS` bindings declared in `.openai/hosting.json`.
 Checked-in numbered SQL files under `drizzle/` are the only schema and data
 migration path. See [Database migrations](docs/DATABASE-MIGRATIONS.md).
 
+For a live database check, use the Sites connector’s read-only database viewer.
+Read the deployment’s database overview using the project ID in
+`.openai/hosting.json`, then request a bounded page from the returned `DB`
+binding and the exact table needed. For a quick catalog check, the existing
+`GET /api/creatures` route serves active creatures in pages. The curl command
+below was verified in production. Cloudflare returned 403 / 1010 for Python’s
+default `urllib` client. [Cloudflare error 1010](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1010/)
+
+```bash
+curl --fail --silent --show-error --max-time 15 \
+  'https://dnd.fridaylunchcrew.com/api/creatures?limit=48&cursor=0'
+```
+
 Run `npm run backup:production` before destructive or non-additive migrations,
 bulk data or asset mutations, or persistence refactors with a credible data-loss
 risk. Ordinary additive changes and bounded APIs do not require a backup. See
