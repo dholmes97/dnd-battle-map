@@ -1,5 +1,7 @@
 "use client";
 
+import { NightfallMark } from "@/app/nightfall-mark";
+
 import { classes, portrait, sheet } from "@/shared/hero";
 import { CampaignDeletion } from "./campaign-trash";
 import { HeroHall } from "./hero-hall";
@@ -268,7 +270,7 @@ export function CampaignHome({ onAccess, identity, campaign, invitedIdentities, 
 
   return <main className="campaign-home-shell">
     <header className="campaign-home-header">
-      <div><div className="eyebrow">Friday Lunch Crew</div><strong>{campaign.name}</strong></div>
+      <div className="house-name"><NightfallMark /><strong>Friday Lunch Crew</strong></div>
       <div className="campaign-person"><button type="button" onClick={onBackToCampaigns}>All campaigns</button><span><strong>{identity.displayName}</strong><small>{isDm ? "Dungeon Master" : "Player"}</small></span><button type="button" onClick={onSignOut}>Sign out</button></div>
     </header>
     <div className="campaign-home-content">

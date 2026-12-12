@@ -5,6 +5,13 @@ import type { EncounterState, ParticipantSession } from "@/shared/contracts";
 import type { MapPackage } from "@/shared/map-package";
 
 const ICON_PATHS = {
+  pointer: "M4 3 17 10 11 11 8 17z",
+  plus: "M10 3v14M3 10h14",
+  angle: "M5 8l5 5 5-5",
+  heart: "M10 17 3 10C-1 4 6 1 10 6c4-5 11-2 7 4Z",
+  attack: "M3 3l4 1 9 10-2 2L4 7ZM12 17l5-5M15 15l3 3M13 7l4-4M3 17l4-4M3 12l5 5",
+  effect: "M4 3h12M4 17h12M6 3v3l4 4-4 4v3M14 3v3l-4 4 4 4v3",
+  menu: "M3 5h14M3 10h14M3 15h14",
   move: "M10 3v14M3 10h14M10 3 7.6 5.4M10 3l2.4 2.4M10 17l-2.4-2.4M10 17l2.4-2.4M3 10l2.4-2.4M3 10l2.4 2.4M17 10l-2.4-2.4M17 10l-2.4 2.4",
   ping: "M10 10h.01M6.1 13.9a5.5 5.5 0 0 1 0-7.8M13.9 6.1a5.5 5.5 0 0 1 0 7.8M3.6 16.4a9 9 0 0 1 0-12.8M16.4 3.6a9 9 0 0 1 0 12.8",
   line: "M5 15 15 5M5 15h.01M15 5h.01",
@@ -92,7 +99,7 @@ export function UiSettingsMenu({
   const fog = state.encounter.mapPackage?.fog;
   return (
     <details ref={menuRef} className="ui-settings-menu">
-      <summary className="icon-tool" aria-label="UI Settings" data-tooltip="UI Settings"><Icon name="settings" /></summary>
+      <summary className="icon-tool" aria-label="UI Settings" data-tooltip="UI Settings"><Icon name="settings" /><span>View</span></summary>
       <section className="ui-settings-panel" aria-label="UI Settings">
         <div className="ui-settings-heading"><span><strong>UI Settings</strong><small>Personal and encounter display controls</small></span><button type="button" className="ui-settings-close" onClick={() => menuRef.current?.removeAttribute("open")}>Done</button></div>
         <div className="ui-settings-section-label"><strong>Your display</strong><small>Only changes your view</small></div>

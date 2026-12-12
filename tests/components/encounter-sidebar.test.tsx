@@ -39,9 +39,9 @@ function renderSidebar(initiative: number | null, controlledByViewer = true, sel
   const onSelectToken = vi.fn();
   const props: Parameters<typeof EncounterSidebar>[0] = {
     participant, state, hidden: false, inCombat: false, rosterRows: [{ type: "token", token, grouped: false }], selectedToken, selectedSpell, selectedMapNote: null,
-    activeOwnTurnToken: null, activeOwnTurnIsGroup: false, encounterAction: null, controls,
+    encounterAction: null, controls,
     onToggleGroup: vi.fn(), onSelectToken, onBeginAttack: vi.fn(), onCloseMapNote: vi.fn(), onResizeSpell: vi.fn(), onDeleteToken: vi.fn(), canMoveToken: () => true,
-    onHideToken: vi.fn(), onEndTurn: vi.fn(), onStartOrRestart: vi.fn(), onAdvanceTurn: vi.fn(), onPauseOrResume: vi.fn(), onRequestReset: vi.fn(),
+    onHideToken: vi.fn(), onStartOrRestart: vi.fn(), onAdvanceTurn: vi.fn(), onPauseOrResume: vi.fn(), onRequestReset: vi.fn(),
   };
   render(<EncounterSidebar {...props} />);
   return { controls, onSelectToken, token };
@@ -52,9 +52,9 @@ function dmSidebarProps(tokens: SharedToken[], selectedToken: SharedToken | null
   const state = createEncounter(dm, tokens, inCombat ? { name: "Test" } : setup);
   return {
     participant: dm, state, hidden: false, inCombat, rosterRows: tokens.map((token) => ({ type: "token" as const, token, grouped: false })), selectedToken, selectedSpell: null, selectedMapNote: null,
-    activeOwnTurnToken: null, activeOwnTurnIsGroup: false, encounterAction: null, controls: tokenControls(),
+    encounterAction: null, controls: tokenControls(),
     onToggleGroup: vi.fn(), onSelectToken: vi.fn(), onBeginAttack: vi.fn(), onCloseMapNote: vi.fn(), onResizeSpell: vi.fn(), onDeleteToken: vi.fn(), canMoveToken: () => true,
-    onHideToken: vi.fn(), onEndTurn: vi.fn(), onStartOrRestart: vi.fn(), onAdvanceTurn: vi.fn(), onPauseOrResume: vi.fn(), onRequestReset: vi.fn(),
+    onHideToken: vi.fn(), onStartOrRestart: vi.fn(), onAdvanceTurn: vi.fn(), onPauseOrResume: vi.fn(), onRequestReset: vi.fn(),
   };
 }
 

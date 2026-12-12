@@ -500,9 +500,24 @@ describe("useBattleMapGestures", () => {
     expect(result.current.dragging).toBe(false);
   });
 
+  it("opens quick actions on release of a stationary token without recording a move", () => {
+    const onMoveToken = vi.fn();
+    const onTokenTap = vi.fn();
+    const { result } = renderGestures({ canMoveToken: () => true, onMoveToken, onTokenTap });
+    const { event } = pointerDownAtToken(result.current.viewport, state, token);
+    act(() => result.current.onCanvasPointerDown(event));
+    expect(onTokenTap).not.toHaveBeenCalled();
+    act(() => result.current.onCanvasPointerUp(event));
+    expect(onTokenTap).toHaveBeenCalledWith(token, {
+      x: 100 * event.clientX / 1200, y: 100 * event.clientY / 800,
+    });
+    expect(onMoveToken).not.toHaveBeenCalled();
+  });
+
   it("publishes a completed token drag through the movement port", () => {
     const onMoveToken = vi.fn();
-    const { result } = renderGestures({ canMoveToken: () => true, onMoveToken });
+    const onTokenTap = vi.fn();
+    const { result } = renderGestures({ canMoveToken: () => true, onMoveToken, onTokenTap });
     const rect = { left: 0, top: 0, width: 1200, height: 800 } as DOMRect;
     const canvas = {
       getBoundingClientRect: () => rect,
@@ -525,6 +540,7 @@ describe("useBattleMapGestures", () => {
     act(() => result.current.onCanvasPointerUp(pointerEvent(token.x + 2, token.y + 1)));
 
     expect(onMoveToken).toHaveBeenCalledOnce();
+    expect(onTokenTap).not.toHaveBeenCalled();
     expect(onMoveToken).toHaveBeenCalledWith(token.id, expect.objectContaining({ x: token.x + 2, y: token.y + 1, altitude: 0 }));
   });
 

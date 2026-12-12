@@ -24,7 +24,7 @@ describe("EncounterSetupDetails", () => {
       onDelete={vi.fn()}
     />);
 
-    expect(screen.getByText("Briefing & handouts")).toBeTruthy();
+    await userEvent.click(screen.getByText("Briefing & handouts"));
     expect(screen.getByText("Mind the dragon beneath the bell.")).toBeTruthy();
     expect(screen.getByText("No handouts prepared for this encounter.")).toBeTruthy();
 

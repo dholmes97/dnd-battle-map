@@ -25,6 +25,7 @@ function commandBar(overrides: Partial<Parameters<typeof BattleMapCommandBar>[0]
 describe("BattleMapCommandBar", () => {
   it("keeps tactical tools active until the user selects another mode", async () => {
     const onAnnotationMode = vi.fn(); commandBar({ annotationMode: "ping", onAnnotationMode });
+    await userEvent.click(screen.getByRole("button", { name: "Tactical tools" }));
     expect(screen.getByRole("button", { name: "Ping map" }).getAttribute("aria-pressed")).toBe("true");
     await userEvent.click(screen.getByRole("button", { name: "Draw line" }));
     expect(onAnnotationMode).toHaveBeenCalledWith("drawing");
@@ -119,11 +120,12 @@ describe("BattleMapCommandBar", () => {
     expect(settingsLauncher!.closest("details")?.hasAttribute("open")).toBe(false);
   });
   it("requests confirmation only when durable drawings exist", async () => {
-    commandBar();
+    const props = commandBar();
+    await userEvent.click(screen.getByRole("button", { name: "Tactical tools" }));
     expect((screen.getByRole("button", { name: "No drawings to clear" }) as HTMLButtonElement).disabled).toBe(true);
 
     const onRequestClearAnnotations = vi.fn();
-    commandBar({ durableAnnotationCount: 2, onRequestClearAnnotations });
+    props.rerender(<BattleMapCommandBar {...props} durableAnnotationCount={2} onRequestClearAnnotations={onRequestClearAnnotations} />);
     await userEvent.click(screen.getByRole("button", { name: "Clear 2 drawings" }));
     expect(onRequestClearAnnotations).toHaveBeenCalledOnce();
   });

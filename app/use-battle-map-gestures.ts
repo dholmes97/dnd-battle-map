@@ -159,6 +159,7 @@ type UseBattleMapGesturesInput = {
   isTokenPendingCreation: (tokenId: string) => boolean;
   setNotice: Dispatch<SetStateAction<string>>;
   onSelectToken: (tokenId: string) => void;
+  onTokenTap?: (token: SharedToken, point: { x: number; y: number }) => void;
   onSelectMapNote: (noteId: string) => void;
   onArmCreature: (creatureId: string | null) => void;
   onArmSpell: (spellId: string | null) => void;
@@ -252,6 +253,7 @@ export function useBattleMapGestures({
   isTokenPendingCreation,
   setNotice,
   onSelectToken,
+  onTokenTap,
   onSelectMapNote,
   onArmCreature,
   onArmSpell,
@@ -865,6 +867,13 @@ export function useBattleMapGestures({
     if (Math.hypot(gesture.latest.x - gesture.origin.x, gesture.latest.y - gesture.origin.y) < 0.001 && gesture.altitude === token?.altitude) {
       setPreview(null);
       setDragOrigin(null);
+      if (token && onTokenTap) {
+        const rect = event.currentTarget.getBoundingClientRect();
+        onTokenTap(token, {
+          x: 100 * (event.clientX - rect.left) / rect.width,
+          y: 100 * (event.clientY - rect.top) / rect.height,
+        });
+      }
       return;
     }
     void onMoveToken(gesture.tokenId, { ...gesture.latest, altitude: gesture.altitude });

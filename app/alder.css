@@ -1,9 +1,9 @@
-/* The folio has its own palette so toolbar, login and classic party styles remain independent. */
+/* The folio shares Nightfall’s screen palette. Keep the print rules independent. */
 .alder {
-  --sea: #86d6c6;
-  --sand: #f9d69a;
-  --paper: #f5eee0;
-  --edge: #bcd9ca35;
+  --sea: var(--gold);
+  --sand: var(--gold);
+  --paper: var(--ink);
+  --edge: var(--rule);
   font-size: 0.94rem;
   color: var(--paper);
   line-height: 1.48;
@@ -21,7 +21,7 @@
 }
 .alder :is(h2, h3, blockquote) {
   margin: 0;
-  font-family: Georgia, "Times New Roman", serif;
+  font-family: var(--display);
   text-wrap: balance;
   font-weight: 400;
   color: #fff0d1;
@@ -46,7 +46,7 @@
 .alder p {
   font-size: 0.92rem;
   line-height: 1.48;
-  color: #cbd9d7;
+  color: var(--copy);
   margin: 0;
   white-space: pre-line;
 }
@@ -102,9 +102,9 @@
   font-size: 0.9rem;
   line-height: 1.25;
   border: 1px solid var(--edge);
-  border-radius: 0.52rem;
+  border-radius: var(--corner);
   min-height: 2.55rem;
-  background: #162d34;
+  background: var(--panel-raised);
   padding: 0.62rem 0.84rem;
   min-width: 0;
   max-width: 100%;
@@ -132,7 +132,7 @@
 .alder :is(button:not(:disabled):hover, summary:hover) {
   color: #fff;
   border-color: var(--sea);
-  background-color: #1c4347;
+  background-color: var(--hover);
 }
 .alder
   :is(
@@ -153,7 +153,7 @@
 .alder button:not(.icon-action-button)[aria-pressed="true"] {
   color: #fff7da;
   border-color: #e6c38b;
-  background-color: #275354;
+  background-color: var(--hover);
   box-shadow: inset 0 0 0 1px #f2c9815c;
 }
 .alder button.al-gold:not(.icon-action-button) {
@@ -185,7 +185,7 @@
 .alder :is(input:not([type="checkbox"]), select, textarea) {
   font-weight: 400;
   width: 100%;
-  background: #07161d;
+  background: var(--deep);
   color: #fbf6eb;
 }
 .alder textarea {
@@ -211,7 +211,7 @@
   border-color: #dcc18a70;
 }
 .alder .al-member > span:last-child {
-  color: #cbd9d7;
+  color: var(--copy);
   font-weight: 400;
 }
 .al-face {
@@ -225,10 +225,8 @@
 }
 .alder .al-box,
 .alder.al-box {
-  border: 1px solid var(--edge);
-  background: linear-gradient(115deg, #10262cf2, #0e1b21f5);
-  border-radius: 0.8rem;
-  padding: 1rem;
+  border-block-start: 1px solid var(--edge);
+  padding: 1rem 0;
 }
 .alder .al-box:not(.al-stack) > :is(p, h3) + :is(p, a, div, h3, button, small),
 .alder .al-box:not(.al-stack) > div + p {
@@ -245,16 +243,16 @@
   border-top: 1px solid var(--edge);
   padding-top: 0.8rem;
   font-size: 0.73rem;
-  color: #a8bdbc;
+  color: var(--muted);
 }
 .alder .al-banner {
   background:
-    linear-gradient(90deg, #05161dfc, #061922c9 42%, #10141908 98%),
+    linear-gradient(90deg, #080f1afc, #0b131fc9 42%, #10141908 98%),
     linear-gradient(0deg, #0613157d, transparent 60%), url(/alder/crossing-v1.webp);
   background-size: cover;
   background-position: 50% 43%;
   border: 1px solid #f5d69e61;
-  border-radius: 0.9rem;
+  border-radius: var(--corner);
   padding: clamp(1.25rem, 3vw, 2rem);
   display: flex;
   flex-direction: column;
@@ -291,7 +289,7 @@
   aspect-ratio: 1.5;
   background: url(/assets/full-map-thumbnails/alder-waterworks-01.jpg) center/cover;
   position: relative;
-  border-radius: 0.55rem;
+  border-radius: var(--corner);
 }
 .alder .al-map-study span {
   width: 6%;
@@ -318,9 +316,9 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: radial-gradient(ellipse at 90% -15%, #27505299, transparent 51%), #09181e;
+  background: radial-gradient(ellipse at 90% -15%, #31446399, transparent 51%), var(--panel);
   border: 1px solid #c49e6466;
-  border-radius: 1.1rem;
+  border-radius: var(--corner);
   box-shadow: 0 18px 90px #000a;
   width: min(100%, 45rem);
   max-height: calc(100dvh - 2rem);
@@ -340,12 +338,12 @@
   overscroll-behavior: contain;
   padding: 1.3rem;
   min-height: 0;
-  scrollbar-color: #537579 transparent;
+  scrollbar-color: var(--edge) transparent;
 }
 .alder .al-footer {
   position: sticky;
   bottom: -1.3rem;
-  background: #09181ef7;
+  background: var(--panel);
   padding: 1rem 0;
   border-top: 1px solid var(--edge);
   margin-bottom: -1rem;
@@ -402,9 +400,9 @@
   display: grid;
   gap: 0.1rem;
   padding: 0.55rem 0.2rem;
-  color: #c9d7d6;
-  background: #356e6e30;
-  border-radius: 0.5rem;
+  color: var(--copy);
+  background: #566e9130;
+  border-radius: var(--corner);
 }
 .al-stats b {
   color: #fbf2dc;
@@ -436,9 +434,9 @@
 }
 .al-dice :is(b, del),
 .al-result {
-  background: #24474a;
+  background: var(--hover);
   border: 1px solid #c4a77066;
-  border-radius: 0.5rem;
+  border-radius: var(--corner);
   color: var(--sand);
   padding: 0.55rem 0.77rem;
 }
@@ -476,7 +474,7 @@
   place-items: center;
   width: 1.1rem;
   height: 1.1rem;
-  color: #0b1f23;
+  color: var(--panel);
   background: #ffcd74;
   border-radius: 50%;
   font-size: 0.73rem;
@@ -491,7 +489,7 @@
 .alder.al-prompt button:not(.icon-action-button) {
   border: 1px solid var(--sand);
   color: var(--sand);
-  box-shadow: 0 0 25px #072027b0;
+  box-shadow: 0 0 25px #111e30b0;
 }
 .alder.al-drawer {
   position: fixed;

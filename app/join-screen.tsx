@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Image from "next/image";
+import { NightfallMark } from "@/app/nightfall-mark";
 import Link from "next/link";
 import type { HumanIdentity } from "@/shared/campaigns";
 
@@ -26,8 +26,7 @@ export function JoinScreen({ error, identities, loading, googleConfigured, devLo
   }, [devLoginAvailable, loading, ready]);
   return <main className="join-shell">
     <section className="join-card" aria-labelledby="join-title">
-      <Image className="join-brand-logo" src="/assets/friday-lunch-crew-oauth-logo-120-v1.png" alt="" width={72} height={72} priority />
-      <div className="eyebrow">Friday Lunch Crew · Campaign table</div>
+      <div className="house-name"><NightfallMark /> Friday Lunch Crew</div>
       <h1 id="join-title">Welcome to the table</h1>
       <p>Sign in with an invited Google account to reach your campaigns, characters, and encounters.</p>
       {error ? <div className="form-error" role="alert">{error}</div> : null}

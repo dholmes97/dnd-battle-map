@@ -43,6 +43,7 @@ import { CampaignList, type QaPendingAction, type QaPersona } from "@/app/campai
 import { CampaignHome } from "@/app/campaign-home";
 import { CreaturePalette, SpellPalette } from "@/app/battle-map-palettes";
 import { CombatRollPanel, type CombatRollResponse } from "@/app/combat-roll-panel";
+import { EncounterDock, TokenWheel, canLaunchAttack, type QuickAction, type ActionPosition } from "@/app/encounter-dock";
 import { EncounterSidebar, type RosterRow } from "@/app/encounter-sidebar";
 import {
   type CreatureTemplate,
@@ -181,7 +182,9 @@ export default function BattleMapPrototype() {
   const [armedCreatureId, setArmedCreatureId] = useState<string | null>(null);
   const [armedSpellId, setArmedSpellId] = useState<string | null>(null);
   const [placementSummonerId, setPlacementSummonerId] = useState("");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() => typeof window === "undefined" || window.innerWidth > 850);
+  const [wheel, setWheel] = useState<(ActionPosition & { id: string }) | null>(null);
+  const dismissWheel = useCallback(() => setWheel(null), []);
   const [presenting, setPresenting] = useState(false);
   const personalUiSettings = usePersonalUiSettings(participant);
   const { gridOpacity, setGridOpacity, showColoredTokenCenters, setShowColoredTokenCenters, showHealthRings, setShowHealthRings } = personalUiSettings;
@@ -598,7 +601,12 @@ export default function BattleMapPrototype() {
       if (armedAttackAttackerId && openAttackTarget(tokenId, { x: 24, y: 24 })) return;
       setSelectedTokenId(tokenId); setSelectedMapNoteId(null);
     },
-    onSelectMapNote: (noteId) => { setSelectedMapNoteId(noteId); setSelectedTokenId(null); },
+    onTokenTap: (token, point) => {
+      if (armedAttackAttackerId || combatChooser || presenting || token.kind === SPELL_EFFECT_KIND || !token.controlledByViewer) return;
+      if (window.innerWidth <= 850) setSidebarOpen(false);
+      setWheel({ id: token.id, ...point });
+    },
+    onSelectMapNote: (noteId) => { setSelectedMapNoteId(noteId); setSelectedTokenId(null); setSidebarOpen(true); },
     onArmCreature: setArmedCreatureId,
     onArmSpell: setArmedSpellId,
     onPlaceCreature: placeCreature,
@@ -694,6 +702,7 @@ export default function BattleMapPrototype() {
       if (target?.isContentEditable || target?.closest?.("input, textarea, select")) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const key = event.key.toLocaleLowerCase();
+      if (key === "escape" && armedAttackAttackerId) { setArmedAttackAttackerId(null); setNotice(""); return; }
       if (key === "escape" && presenting) { event.preventDefault(); togglePresenting(); return; }
       const tool: Record<string, AnnotationMode> = { v: "move", p: "ping", l: "drawing", e: "erase", s: "spotlight", n: "neon-spotlight" };
       if (tool[key] && (!["spotlight", "neon-spotlight"].includes(tool[key]) || participant?.role === "dm")) {
@@ -711,7 +720,7 @@ export default function BattleMapPrototype() {
     window.addEventListener("keydown", onShortcut);
     return () => window.removeEventListener("keydown", onShortcut);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [participant?.role, presenting, togglePresenting, state]);
+  }, [participant?.role, presenting, togglePresenting, state, armedAttackAttackerId]);
 
   if (appView === "login" || !signedInIdentity) {
     return <JoinScreen error={error} identities={JOIN_IDENTITIES} loading={authLoading}
@@ -878,6 +887,52 @@ export default function BattleMapPrototype() {
   const activeOwnTurnToken = activeTurnMembers.find((token) =>
     token.controlledByViewer && !token.turnComplete) ?? null;
   const activeOwnTurnIsGroup = activeTurnMembers.length > 1;
+  const openDetails = (token: SharedToken, action: QuickAction = "details") => {
+    setSelectedMapNoteId(null);
+    setSelectedTokenId(token.id);
+    setSidebarOpen(true);
+    if (action === "effect") {
+      tokenControls.setEffectEditorTokenId(token.id);
+      tokenControls.setEffectName("");
+    }
+    requestAnimationFrame(() => {
+      const section = document.querySelector<HTMLElement>(`.token-detail[data-token="${CSS.escape(token.id)}"]`);
+      const target = action === "hp" ? section?.querySelector("input[aria-label='HP change amount']")
+        : action === "effect" ? section?.querySelector(".effect-form select") : null;
+      (target instanceof HTMLElement ? target : section)?.focus();
+    });
+  };
+  const prepareAttack = (token: SharedToken) => {
+    setArmedAttackAttackerId(token.id);
+    setWheel(null);
+    setArmedCreatureId(null);
+    setArmedSpellId(null);
+    clearCreaturePlacementPreview();
+    clearSpellPlacementPreview();
+    if (editingSharedFog) finishSharedFogEditing();
+    setAnnotationMode("move");
+    setCombatChooser(null);
+    setNotice(`Choose a visible target for ${token.name}.`);
+    if (window.innerWidth <= 850) setSidebarOpen(false);
+  };
+  const toggleSpells = () => {
+    if (editingSharedFog) finishSharedFogEditing();
+    setArmedAttackAttackerId(null);
+    setSpellPaletteOpen((open) => !open);
+    setPaletteOpen(false);
+    setArmedCreatureId(null);
+    clearCreaturePlacementPreview();
+    setAnnotationMode("move");
+    if (window.innerWidth <= 850) setSidebarOpen(false);
+  };
+  const onQuickAction = (action: QuickAction) => {
+    dismissWheel();
+    if (!selectedToken) return;
+    if (action === "attack") prepareAttack(selectedToken);
+    else if (action === "spell") toggleSpells();
+    else openDetails(selectedToken, action);
+  };
+  const onPauseOrResume = () => void configureEncounterOptimistically(state.encounter.status === "paused" ? "active" : "paused", state.encounter.status === "paused" ? "Encounter resumed." : "Encounter paused.");
   const mapInteractionDescription = !movementEnabled
     ? "Movement and placement are currently unavailable. Select any visible token to inspect it. Focus the map for keyboard inspection; use arrow keys for the map cursor and Enter to select."
     : armedCreatureId
@@ -909,12 +964,31 @@ export default function BattleMapPrototype() {
         effectiveZoom={effectiveZoom} connection={connection} connectionLabel={connectionLabel} connectionTooltip={connectionTooltip}
         uiSettingsRef={uiSettingsRef} gridOpacity={gridOpacity} showColoredTokenCenters={showColoredTokenCenters}
         showHealthRings={showHealthRings} sidebarOpen={sidebarOpen} presenting={presenting} durableAnnotationCount={durableAnnotationCount}
-        onAnnotationMode={(mode) => { if (mode === "ping") enablePingAudio(); setAnnotationMode(mode); }}
+        onAnnotationMode={(mode) => {
+          setArmedAttackAttackerId(null);
+          if (mode === "ping") enablePingAudio();
+          if (editingSharedFog) finishSharedFogEditing();
+          if (window.innerWidth <= 850) setSidebarOpen(false);
+          setArmedCreatureId(null);
+          setArmedSpellId(null);
+          clearCreaturePlacementPreview();
+          clearSpellPlacementPreview();
+          setAnnotationMode(mode);
+        }}
         onToggleFogEditor={() => { toggleSharedFogEditing(); setAnnotationMode("move"); }}
         onRequestClearAnnotations={() => setClearAnnotationsConfirmOpen(true)}
-        onToggleChat={() => { if (!chatOpen) { markChatChannelRead(activeChatChannel); setChatOpen(true); setChatMinimized(false); chatShouldStickRef.current = true; } else if (chatMinimized) { markChatChannelRead(activeChatChannel); setChatMinimized(false); chatShouldStickRef.current = true; } else { markChatChannelRead(activeChatChannel); setChatOpen(false); } }}
-        onToggleCreatures={() => { setPaletteOpen((open) => !open); setSpellPaletteOpen(false); setArmedSpellId(null); clearSpellPlacementPreview(); setAnnotationMode("move"); }}
-        onToggleSpells={() => { setSpellPaletteOpen((open) => !open); setPaletteOpen(false); setArmedCreatureId(null); clearCreaturePlacementPreview(); setAnnotationMode("move"); }}
+        onToggleChat={() => { if (window.innerWidth <= 850) setSidebarOpen(false); if (!chatOpen) { markChatChannelRead(activeChatChannel); setChatOpen(true); setChatMinimized(false); chatShouldStickRef.current = true; } else if (chatMinimized) { markChatChannelRead(activeChatChannel); setChatMinimized(false); chatShouldStickRef.current = true; } else { markChatChannelRead(activeChatChannel); setChatOpen(false); } }}
+        onToggleCreatures={() => {
+          if (window.innerWidth <= 850) setSidebarOpen(false);
+          if (editingSharedFog) finishSharedFogEditing();
+          setArmedAttackAttackerId(null);
+          setPaletteOpen((open) => !open);
+          setSpellPaletteOpen(false);
+          setArmedSpellId(null);
+          clearSpellPlacementPreview();
+          setAnnotationMode("move");
+        }}
+        onToggleSpells={toggleSpells}
         onOpenDashboard={returnToCampaignHome}
         onHistory={(direction) => void history.run(direction)} onFit={fitViewport} onZoom={changeZoom}
         onResetZoom={resetViewport}
@@ -931,6 +1005,9 @@ export default function BattleMapPrototype() {
           <div className="map-frame" style={{ aspectRatio: `${state.grid.width} / ${state.grid.height}` }}>
             <p id="battle-map-keyboard-help" className="visually-hidden">Arrow keys move the map cursor one cell; Shift plus arrows moves five cells. Enter activates the current tool or selects an object. Space grabs or drops a movable token. Page Up and Page Down adjust altitude while grabbed. Alt plus arrows pans. Plus and minus zoom. Escape cancels a staged keyboard action.</p>
             <canvas ref={canvasRef} className={`map-canvas${dragging ? " is-dragging" : ""}${panning ? " is-panning" : ""}${armedCreatureId || armedSpellId ? " is-placing" : ""}${annotationMode === "erase" ? " is-erasing" : ""}${editingSharedFog ? " is-editing-fog" : ""}${movementEnabled ? "" : " is-blocked"}`} onFocus={onCanvasFocus} onKeyDown={onCanvasKeyDown} onPointerDown={onCanvasPointerDown} onPointerMove={onCanvasPointerMove} onPointerUp={onCanvasPointerUp} onPointerCancel={onCanvasPointerCancel} onLostPointerCapture={onCanvasLostPointerCapture} onWheel={onCanvasWheel} onContextMenu={onCanvasContextMenu} onDragOver={onMapDragOver} onDrop={onMapDrop} onDragLeave={onMapDragLeave} aria-describedby="battle-map-keyboard-help" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Enter Space PageUp PageDown Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight + - Escape" aria-label={`${state.grid.width} by ${state.grid.height} battle grid with ${state.tokens.length} visible tokens. ${mapInteractionDescription}`} role="application" tabIndex={0} />
+            {wheel && selectedToken?.id === wheel.id && !presenting && !combatChooser && !dragging ?
+              <TokenWheel token={selectedToken} point={wheel} canAttack={canLaunchAttack(selectedToken, participant, state)}
+                onClose={dismissWheel} onChoose={onQuickAction} /> : null}
             {combatChooser ? (() => {
               const attacker = state.tokens.find((token) => token.id === combatChooser.attackerId);
               const target = state.tokens.find((token) => token.id === combatChooser.targetId);
@@ -1015,22 +1092,42 @@ export default function BattleMapPrototype() {
           participant={participant} state={state} hidden={!sidebarOpen || presenting} inCombat={inCombat}
           rosterRows={rosterRows} selectedToken={selectedToken}
           selectedSpell={selectedSpell} selectedMapNote={selectedMapNote}
-          activeOwnTurnToken={activeOwnTurnToken} activeOwnTurnIsGroup={activeOwnTurnIsGroup}
+          onClose={() => setSidebarOpen(false)}
           encounterAction={encounterAction} controls={tokenControls}
           onToggleGroup={(key) => setExpandedGroups((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; })}
           onSelectToken={(id) => { setSelectedTokenId(id); setSelectedMapNoteId(null); }}
-          onBeginAttack={(token) => { setArmedAttackAttackerId(token.id); setCombatChooser(null); setNotice(`Choose a visible target for ${token.name}.`); }}
+          onBeginAttack={prepareAttack}
           onCloseMapNote={() => setSelectedMapNoteId(null)} onResizeSpell={tokenControls.resizeSpellEffect}
           onDeleteToken={(token) => void deleteToken(token)} canMoveToken={canMoveToken}
           onHideToken={(token) => void runOptimisticCommand("update-token", { tokenId: token.id, hidden: !token.hidden }, (current) => ({ ...current, tokens: current.tokens.map((item) => item.id === token.id ? { ...item, hidden: !token.hidden } : item) }), token.hidden ? "Token revealed." : "Token hidden.")}
-          onEndTurn={endTurnOptimistically}
           onStartOrRestart={() => { if (state.encounter.status !== "setup") setRestartConfirmOpen(true); else startCombatOptimistically(); }}
           onAdvanceTurn={advanceTurnOptimistically}
-          onPauseOrResume={() => void configureEncounterOptimistically(state.encounter.status === "paused" ? "active" : "paused", state.encounter.status === "paused" ? "Encounter resumed." : "Encounter paused.")}
+          onPauseOrResume={onPauseOrResume}
           onRequestReset={() => setResetConfirmOpen(true)}
         />
 
       </div>
+      {!presenting ? <EncounterDock
+        rows={rosterRows} token={selectedToken} activeOrder={state.encounter.activeInitiativeOrder}
+        onSelect={openDetails}
+        onActions={(token) => {
+          if (!token.controlledByViewer || token.kind === SPELL_EFFECT_KIND) {
+            openDetails(token);
+            return;
+          }
+          if (window.innerWidth <= 850) setSidebarOpen(false);
+          setWheel({ id: token.id, x: 24, y: 72 });
+        }}
+      >
+        {participant.role === "dm" ? <>
+          <span className="dock-combat">{inCombat ? activeTurnMembers[0]?.name : state.encounter.status === "paused" ? "Paused" : "Combat"}</span>
+          <button type="button" className="night-primary" disabled={encounterAction !== null}
+            onClick={inCombat ? advanceTurnOptimistically : state.encounter.status === "paused" ? onPauseOrResume : startCombatOptimistically}>
+            {inCombat ? "Advance" : state.encounter.status === "paused" ? "Resume" : "Start"}<span aria-hidden="true"> →</span>
+          </button>
+        </> : activeOwnTurnToken ? <button className="night-primary" onClick={() => endTurnOptimistically(activeOwnTurnToken)}>{activeOwnTurnIsGroup ? "End Group Turn" : "End Turn"}</button>
+          : <span className="turn-status">{activeTurnMembers[0]?.name ?? (inCombat ? "In combat" : "Ready")}</span>}
+      </EncounterDock> : null}
       <CombatActivityStack
         state={state}
         canAdjudicateDamage={participant.role === "dm"}

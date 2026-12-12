@@ -154,6 +154,7 @@ test("mobile presentation mode keeps an obvious exit action", async ({ page }) =
   await page.setViewportSize({ width: 375, height: 812 });
   await enterFirstEncounterAsDm(page);
 
+  await page.getByRole("button", { name: "Table menu", exact: true }).click();
   await page.getByRole("button", { name: "Presentation mode" }).click();
   const exit = page.getByRole("button", { name: "Exit presentation" });
   await expect(exit).toBeVisible();
@@ -276,6 +277,7 @@ test("blocking dialogs contain focus, inert the map, close on Escape, and restor
   }
   const drawingCount = await durableDrawingCount(page);
   const launcher = page.locator("button[data-tooltip='Clear durable drawings']");
+  await page.getByRole("button", { name: "Tactical tools" }).click();
   await launcher.click();
   const dialog = page.getByRole("dialog", { name: `Clear ${drawingCount} ${drawingCount === 1 ? "drawing" : "drawings"}?` });
   await expect(dialog).toBeVisible();
@@ -316,6 +318,7 @@ test("clear drawings confirms, supports undo and redo, and preserves unrelated m
   const start = { x: bounds!.x + bounds!.width * 0.08, y: bounds!.y + bounds!.height * 0.12 };
   const end = { x: bounds!.x + bounds!.width * 0.2, y: bounds!.y + bounds!.height * 0.12 };
 
+  await page.getByRole("button", { name: "Tactical tools", exact: true }).click();
   await page.getByRole("button", { name: "Draw line" }).click();
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
@@ -324,6 +327,7 @@ test("clear drawings confirms, supports undo and redo, and preserves unrelated m
   await expect.poll(() => durableDrawingCount(page)).toBe(originalCount + 1);
 
   const clear = page.locator("button[data-tooltip='Clear durable drawings']");
+  await page.getByRole("button", { name: "Tactical tools" }).click();
   await clear.click();
   await expect(page.getByRole("dialog", { name: `Clear ${originalCount + 1} ${originalCount === 0 ? "drawing" : "drawings"}?` })).toBeVisible();
   await expect(page.getByRole("button", { name: "Keep drawings" })).toBeFocused();
@@ -340,6 +344,7 @@ test("clear drawings confirms, supports undo and redo, and preserves unrelated m
   await page.getByRole("button", { name: "Undo last action" }).click();
   await expect.poll(() => durableDrawingCount(page)).toBe(originalCount + 1);
 
+  await page.getByRole("button", { name: "Tactical tools", exact: true }).click();
   await page.getByRole("button", { name: "Erase line" }).click();
   await map.click({ position: { x: (start.x + end.x) / 2 - bounds!.x, y: start.y - bounds!.y } });
   await expect.poll(() => durableDrawingCount(page)).toBe(originalCount);
@@ -368,6 +373,7 @@ test.describe("mobile playability", () => {
     await expectNoSeriousAccessibilityViolations(page);
     await page.getByRole("button", { name: "Done" }).click();
     await page.setViewportSize({ width: 320, height: 667 });
+    await page.getByRole("button", { name: "Tactical tools", exact: true }).click();
     await page.getByRole("button", { name: "Move tokens" }).focus();
     await expectNoPageOverflow(page);
   });
@@ -405,6 +411,7 @@ test.describe("mobile playability", () => {
     await enterFirstEncounterAsDm(page);
     const originalCount = await visibleTokenCount(page);
 
+    await page.getByRole("button", { name: "Place", exact: true }).click();
     await page.getByRole("button", { name: "Creature palette" }).click();
     const creature = page.locator(".creature-tile").first();
     await expect(creature).toBeVisible();
@@ -419,6 +426,7 @@ test.describe("mobile playability", () => {
       await expect(page.locator(".map-message")).toContainText("placed at");
     } finally {
       await page.getByRole("button", { name: "Close creature palette" }).click();
+      await page.getByRole("button", { name: "Show encounter panel" }).click();
       const deleteButton = page.locator(".token-detail").getByRole("button", { name: "Delete" });
       if (await visibleTokenCount(page) > originalCount) {
         await expect(deleteButton).toBeVisible();
@@ -429,6 +437,7 @@ test.describe("mobile playability", () => {
       }
     }
 
+    await page.getByRole("button", { name: "Place", exact: true }).click();
     await page.getByRole("button", { name: "Spell effects" }).click();
     const spell = page.locator(".spell-tile").first();
     await expect(spell).toBeVisible();
@@ -444,6 +453,7 @@ test.describe("mobile playability", () => {
       await expect(page.locator(".map-message")).toContainText("manifested");
     } finally {
       await page.getByRole("button", { name: "Close spell effects" }).click();
+      await page.getByRole("button", { name: "Show encounter panel" }).click();
       const dismiss = page.locator(".dismiss-spell-button");
       if (await visibleTokenCount(page) > originalCount) {
         await expect(dismiss).toBeVisible();
@@ -499,6 +509,7 @@ test("Spell Cone can be placed, configured, and shared with a live player", asyn
     const dmCount = await visibleTokenCount(page);
     const playerCount = await visibleTokenCount(player);
 
+    await page.getByRole("button", { name: "Place", exact: true }).click();
     await page.getByRole("button", { name: "Spell effects" }).click();
     const coneTile = page.getByRole("button", { name: /Spell Cone/ });
     const map = page.getByRole("application", { name: /battle grid with .* visible tokens/i });
@@ -640,6 +651,7 @@ test("Spell Circle and Spell Square resize directly on the map", async ({ page }
   await enterFirstEncounterAsDm(page);
   const map = page.getByRole("application", { name: /battle grid with .* visible tokens/i });
   for (const [shape, name] of [["circle", "Spell Circle"], ["square", "Spell Square"]] as const) {
+    await page.getByRole("button", { name: "Place", exact: true }).click();
     await page.getByRole("button", { name: "Spell effects" }).click();
     const tile = page.locator(".spell-palette").getByRole("button", { name: new RegExp(name) });
     const bounds = (await map.boundingBox())!;
@@ -700,6 +712,7 @@ test("a player can dismiss an owned summon with its card and Delete", async ({ p
   await page.getByRole("button", { name: "Enter encounter" }).first().click();
   await expect(page.getByRole("application", { name: /battle grid with .* visible tokens/i })).toBeVisible();
   const originalCount = await visibleTokenCount(page);
+  await page.getByRole("button", { name: "Place", exact: true }).click();
   await page.getByRole("button", { name: "Creature palette" }).click();
   await page.locator(".creature-tile").first().click();
   await placeSummon();
@@ -709,6 +722,7 @@ test("a player can dismiss an owned summon with its card and Delete", async ({ p
   await expect(dismiss).toBeVisible();
   await dismiss.click();
   await expect.poll(() => visibleTokenCount(page)).toBe(originalCount);
+  await page.getByRole("button", { name: "Place", exact: true }).click();
   await page.getByRole("button", { name: "Creature palette" }).click();
   await page.locator(".creature-tile").first().click();
   await placeSummon();

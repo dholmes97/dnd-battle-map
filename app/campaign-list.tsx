@@ -1,5 +1,7 @@
 "use client";
 
+import { NightfallMark } from "@/app/nightfall-mark";
+
 import { useState } from "react";
 import { AlderLaunch } from "./alder-launch";
 import { Beyond20Download } from "@/app/beyond20-download";
@@ -80,7 +82,7 @@ export function CampaignList({ identity, campaigns, trash, onRestore, invitedIde
   };
   return <main className="campaign-home-shell">
     <header className="campaign-home-header">
-      <div><div className="eyebrow">Friday Lunch Crew</div><strong>My Campaigns</strong></div>
+      <div className="house-name"><NightfallMark /><strong>Friday Lunch Crew</strong></div>
       <div className="campaign-person"><span><strong>{identity.displayName}</strong><small>{identity.loginEmail ?? "Google account"}</small></span><button type="button" onClick={onSignOut}>Sign out</button></div>
     </header>
     <div className="campaign-home-content">

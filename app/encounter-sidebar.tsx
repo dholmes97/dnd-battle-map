@@ -2,6 +2,7 @@
 
 import NextImage from "next/image";
 import { useState } from "react";
+import { canLaunchAttack } from "@/app/encounter-dock";
 import IconActionButton from "@/app/icon-action-button";
 import { Icon, SpellShapeMark } from "@/app/battle-map-ui";
 import type { TokenControls } from "@/app/use-token-controls";
@@ -97,8 +98,7 @@ type EncounterSidebarProps = {
   selectedToken: SharedToken | null;
   selectedSpell: SpellEffectDefinition | null;
   selectedMapNote: MapNote | null;
-  activeOwnTurnToken: SharedToken | null;
-  activeOwnTurnIsGroup: boolean;
+  onClose?: () => void;
   encounterAction: "pause" | "resume" | "reset" | null;
   controls: TokenControls;
   onToggleGroup: (key: string) => void;
@@ -109,14 +109,13 @@ type EncounterSidebarProps = {
   onDeleteToken: (token: SharedToken) => void;
   canMoveToken: (token: SharedToken) => boolean;
   onHideToken: (token: SharedToken) => void;
-  onEndTurn: (token: SharedToken) => void;
   onStartOrRestart: () => void;
   onAdvanceTurn: () => void;
   onPauseOrResume: () => void;
   onRequestReset: () => void;
 };
 
-export function EncounterSidebar({ participant, state, hidden, inCombat, rosterRows, selectedToken, selectedSpell, selectedMapNote, activeOwnTurnToken, activeOwnTurnIsGroup, encounterAction, controls, onToggleGroup, onSelectToken, onBeginAttack, onCloseMapNote, onResizeSpell, onDeleteToken, canMoveToken, onHideToken, onEndTurn, onStartOrRestart, onAdvanceTurn, onPauseOrResume, onRequestReset }: EncounterSidebarProps) {
+export function EncounterSidebar({ participant, state, hidden, inCombat, rosterRows, selectedToken, selectedSpell, selectedMapNote, onClose, encounterAction, controls, onToggleGroup, onSelectToken, onBeginAttack, onCloseMapNote, onResizeSpell, onDeleteToken, canMoveToken, onHideToken, onStartOrRestart, onAdvanceTurn, onPauseOrResume, onRequestReset }: EncounterSidebarProps) {
   const [initiativeEditorKey, setInitiativeEditorKey] = useState<string | null>(null);
   const playerCharacter = participant.role === "player"
     ? state.tokens.find((token) => token.kind === "character" && !token.summonerTokenId && token.controlledByViewer) ?? null
@@ -194,7 +193,7 @@ export function EncounterSidebar({ participant, state, hidden, inCombat, rosterR
   const combatStarted = state.encounter.status !== "setup";
 
   return <aside className={`control-panel is-${participant.role}`} aria-label="Encounter controls" hidden={hidden}>
-    <div className="panel-head"><div className="participant-row"><span className="participant-avatar">{participant.name.charAt(0).toUpperCase()}</span><span><small>{participant.role === "dm" ? "Dungeon Master" : "Joined as"}</small><strong>{participant.name}</strong></span></div><span className="panel-round">{state.tokens.length} tokens</span></div>
+    <div className="panel-head"><div className="participant-row"><span className="participant-avatar">{participant.name.charAt(0).toUpperCase()}</span><span><small>{participant.role === "dm" ? "Dungeon Master" : "Joined as"}</small><strong>{participant.name}</strong></span></div><span className="panel-round">{state.tokens.length} tokens</span>{onClose ? <IconActionButton label="Close encounter panel" variant="close" onClick={onClose} /> : null}</div>
     {participant.role === "dm" ? <div className="dm-combat-controls" role="group" aria-label="Combat controls">
       <button type="button" className="dm-combat-control is-primary" aria-label={combatStarted ? "Restart combat" : "Start combat"} data-tooltip={combatStarted ? "Restart at round 1 using current initiative; preserve the map, tokens, HP, effects, and initiative values." : "Start round 1 using the entered initiative values."} onClick={onStartOrRestart}><Icon name={combatStarted ? "restart" : "play"} /></button>
       <button type="button" className="dm-combat-control" aria-label="Advance turn" data-tooltip="Complete the active group and advance to the next turn." onClick={onAdvanceTurn} disabled={!inCombat}><Icon name="advance" /></button>
@@ -220,9 +219,6 @@ export function EncounterSidebar({ participant, state, hidden, inCombat, rosterR
       {selectionCard ? <div className="sidebar-card-layer is-selection">{selectionCard}</div> : null}
       <div className="sidebar-card-layer is-pinned">{pinnedCard}</div>
     </div> : selectedCard}
-    <div className="panel-foot">
-      {activeOwnTurnToken && participant.role !== "dm" ? <button className="end-turn-button" onClick={() => onEndTurn(activeOwnTurnToken)}>{activeOwnTurnIsGroup ? "End Group Turn" : "End Turn"}</button> : null}
-    </div>
   </aside>;
 }
 
@@ -230,9 +226,8 @@ function TokenDetails({ participant, state, token, health, hpStep, controls, onB
   const controlled = token.controlledByViewer;
   const packMembers = initiativePackMembers(token, state.tokens);
   const secondaryMovement = secondaryMovementLabel(token);
-  const canAttack = controlled && token.kind !== SPELL_EFFECT_KIND &&
-    (participant.role === "dm" || state.combatActions.some((action) => action.applicableTokenIds.includes(token.id)));
-  return <section className="token-detail" aria-label={`${token.name} details`}>
+  const canAttack = canLaunchAttack(token, participant, state);
+  return <section className="token-detail" tabIndex={-1} data-token={token.id} aria-label={`${token.name} details`}>
     {controlled && controls.tokenEditorTokenId === token.id ? <div className="token-config"><div className="token-config-toolbar"><small>Edit token details</small><span className="token-config-actions"><IconActionButton variant="discard" label="Discard token detail changes" title="Discard changes" onClick={() => controls.discardTokenDetails(token.id)} /><button className="token-config-save" aria-label="Save token details" title="Save details" onClick={() => void controls.saveTokenDetails(token)}><Icon name="check" /></button></span></div><input aria-label="Token name" value={controls.tokenDrafts[token.id]?.name ?? token.name} onChange={(event) => controls.setTokenDrafts((current) => ({ ...current, [token.id]: { ...current[token.id], name: event.target.value } }))} /><div className="form-grid"><label>Size<select aria-label="Token size" value={controls.tokenDrafts[token.id]?.size ?? token.size} onChange={(event) => controls.setTokenDrafts((current) => ({ ...current, [token.id]: { ...current[token.id], size: event.target.value as CreatureSize } }))}>{CREATURE_SIZES.map((size) => <option value={size} key={size}>{size.charAt(0).toUpperCase() + size.slice(1)}</option>)}</select></label><label>Speed<input aria-label="Token speed" type="number" value={controls.tokenDrafts[token.id]?.speed ?? token.speed} onChange={(event) => controls.setTokenDrafts((current) => ({ ...current, [token.id]: { ...current[token.id], speed: event.target.value } }))} /></label><label>AC<input aria-label="Token armor class" type="number" min="1" max="40" value={controls.tokenDrafts[token.id]?.armorClass ?? token.armorClass ?? ""} onChange={(event) => controls.setTokenDrafts((current) => ({ ...current, [token.id]: { ...current[token.id], armorClass: event.target.value } }))} /></label><label>Max HP<input aria-label="Token maximum HP" type="number" value={controls.tokenDrafts[token.id]?.maxHp ?? token.maxHp ?? ""} onChange={(event) => controls.setTokenDrafts((current) => ({ ...current, [token.id]: { ...current[token.id], maxHp: event.target.value } }))} /></label></div><label>Portrait<select aria-label="Token portrait" value={controls.tokenDrafts[token.id]?.artAsset ?? token.artAsset ?? ""} onChange={(event) => controls.setTokenDrafts((current) => ({ ...current, [token.id]: { ...current[token.id], artAsset: event.target.value } }))}><option value="">No portrait</option>{state.availableArt.map((path) => <option value={path} key={path}>{artLabel(path)}</option>)}</select></label></div>
       : <><div className="token-heading">{token.artAsset ? <NextImage className="token-portrait" src={token.artAsset} alt="" width={48} height={48} unoptimized /> : <span className="token-mini">{tokenInitial(token)}</span>}<div><small>{`${token.hidden ? "Hidden · " : ""}${token.kind}: ${token.controller.name}`}</small><h2>{token.name}</h2></div></div><div className={`token-meta${controlled ? " has-temp-hp" : ""}`}><span><small>Speed</small><strong className={secondaryMovement ? "has-speed-tooltip" : undefined} title={secondaryMovement || undefined} aria-label={secondaryMovement ? `Walk ${token.speed} ft. ${secondaryMovement.replaceAll(" · ", ". ")}.` : undefined} tabIndex={secondaryMovement ? 0 : undefined}>{token.speed} ft</strong></span><span><small>AC</small><strong>{token.armorClass ?? "—"}</strong></span><span><small>HP</small><strong>{health?.label ?? "—"}</strong></span>{controlled ? <label className="token-meta-temp-hp"><small>Temp HP</small><input aria-label={`${token.name} temporary HP`} type="text" inputMode="numeric" pattern="[0-9]*" value={controls.temporaryHpDrafts[token.id] ?? token.temporaryHp ?? 0} onChange={(event) => controls.setTemporaryHpDrafts((current) => ({ ...current, [token.id]: event.target.value.replace(/\D/g, "").slice(0, 6) }))} onBlur={() => void controls.saveTemporaryHp(token)} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") { controls.setTemporaryHpDrafts((current) => { const next = { ...current }; delete next[token.id]; return next; }); event.currentTarget.blur(); } }} /></label> : null}</div></>}
     {participant.role === "dm" && packMembers.length > 1 ? <div className="initiative-pack-note"><span>{token.initiativeGroupId ? `Shared with ${packMembers.length - 1} matching ${packMembers.length === 2 ? "creature" : "creatures"}.` : `Changes apply to all ${packMembers.length} matching creatures.`}</span>{token.initiativeGroupId ? <button className="inline-action" onClick={() => controls.splitInitiativePack(token)}>Split from group</button> : null}</div> : null}

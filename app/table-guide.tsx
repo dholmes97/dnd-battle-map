@@ -251,7 +251,7 @@ export function TableGuide({
         >
           <path d="M12 6Q7 2 2 4v15q5-2 10 1 5-3 10-1V4q-5-2-10 2v14M5 8l4 1m-4 3 4 1m6-4 4-1m-4 5 4-1" />
         </svg>
-        {setup ? "Session guide" : (pending.length > 0 || fresh) && <b>{pending.length || "!"}</b>}
+        {setup ? "Session guide" : <><span>Table</span>{(pending.length > 0 || fresh) && <b>{pending.length || "!"}</b>}</>}
       </button>
       {!open &&
         !setup &&
