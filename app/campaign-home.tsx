@@ -1,6 +1,6 @@
 "use client";
 
-import { sheet } from "@/shared/hero";
+import { classes, portrait, sheet } from "@/shared/hero";
 import { HeroHall } from "./hero-hall";
 import { Fragment, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import Image from "next/image";
@@ -33,9 +33,12 @@ function statusLabel(status: EncounterSummary["status"]) {
 function PartyMemberCard({ member }: { member: CampaignMemberSummary }) {
   const portraitCharacter = member.characters.find((character) => character.artAsset);
   const portraitAsset = portraitCharacter?.artAsset ?? (member.role === "dm" ? DM_PARTY_PORTRAIT : null);
+  const framing = classes.some((career) => portrait(career) === portraitAsset)
+    ? " is-bust"
+    : member.role === "dm" ? " is-dm" : "";
   const portraitLabel = portraitCharacter ? `${portraitCharacter.name} portrait` : `${member.identity.displayName}, Dungeon Master portrait`;
   return <article className="campaign-member-card">
-    <div className={`campaign-member-portrait${member.role === "dm" ? " is-dm" : ""}`}>
+    <div className={`campaign-member-portrait${framing}`}>
       {portraitAsset ? <Image src={portraitAsset} alt={portraitLabel} fill sizes="(max-width: 560px) 44vw, (max-width: 850px) 38vw, 14rem" unoptimized /> : <span aria-hidden="true">{member.identity.displayName.slice(0, 1)}</span>}
     </div>
     <div className="campaign-member-copy"><div className="campaign-member-heading"><strong>{member.identity.displayName}</strong><span>{member.role === "dm" ? "Dungeon Master" : "Player"}</span></div>{member.characters.length ? <ul>{member.characters.map((character) => <li key={character.id}>{character.name}{character.className ? ` · ${character.className}` : ""}</li>)}</ul> : member.role === "player" ? <small>No character added yet</small> : <small>Keeper of the campaign</small>}</div>

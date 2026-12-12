@@ -6,6 +6,19 @@ async function login(page: Page, name: string) {
   await page.goto("/");
   await selectTestIdentity(page, name);
 }
+async function expectPartyPortraits(page: Page) {
+  const paintings = page.locator(".campaign-member-portrait img[src^='/alder/']");
+  await expect(paintings).toHaveCount(3);
+  // The faces span most of these square paintings. Account for both clipping and CSS zoom.
+  const visibleFractions = await paintings.evaluateAll((images) =>
+    images.map((image) => {
+      const frame = image.parentElement!.getBoundingClientRect();
+      const art = image.getBoundingClientRect();
+      return Math.min(frame.width, frame.height) / Math.max(art.width, art.height);
+    }),
+  );
+  for (const fraction of visibleFractions) expect(fraction).toBeGreaterThanOrEqual(0.8);
+}
 test("a DM and two players can build, prepare, share a clue and resolve a check", async ({
   browser,
   page,
@@ -41,6 +54,7 @@ test("a DM and two players can build, prepare, share a clue and resolve a check"
     await capture(page, "launch");
     await click(page, "Create starter campaign");
     await expect(page.getByRole("heading", { name })).toBeVisible();
+    await expectPartyPortraits(page);
     await capture(page, "home");
     for (const [p, who] of [
       [first, "Barry"],
@@ -67,6 +81,7 @@ test("a DM and two players can build, prepare, share a clue and resolve a check"
     await click(first, "Save & continue");
     await click(first, "Activate Fenn");
     await expect(first.getByRole("button", { name: /Fenn · Lv 1 sheet/ })).toBeVisible();
+    await expectPartyPortraits(first);
     await click(first, "Fenn · Lv 1 sheet");
     await first.emulateMedia({ media: "print" });
     await expect(first.getByText(/Wizards of the Coast LLC/)).toBeVisible();

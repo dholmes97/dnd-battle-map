@@ -223,6 +223,13 @@ button:disabled { cursor: not-allowed; }
 .campaign-member-portrait::after { position: absolute; z-index: 1; inset: 0; content: ""; pointer-events: none; background: linear-gradient(180deg, transparent 54%, rgba(16, 17, 16, 0.54)); }
 .campaign-member-portrait img { object-fit: cover; object-position: 50% 8%; transform: scale(1.5); transform-origin: 50% 8%; }
 .campaign-member-portrait.is-dm img { object-position: 50% 2%; transform: scale(1.03); transform-origin: 50% 2%; }
+/* The starter paintings are already close-ups. Keep the row aligned as card widths change. */
+.campaign-party:has(.is-bust) { container-type: inline-size; }
+@container (min-width: 40rem) {
+  .campaign-party-grid:has(.is-bust) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.campaign-party-grid:has(.is-bust) .campaign-member-portrait { width: 100%; height: auto; min-height: 9rem; aspect-ratio: 6 / 5; }
+.campaign-member-portrait.is-bust img { transform: none; object-position: 50% 12%; }
 .campaign-member-portrait > span { height: 100%; display: grid; place-items: center; color: rgba(224, 194, 125, 0.64); font-family: Georgia, "Times New Roman", serif; font-size: 3.6rem; }
 .campaign-member-copy { padding: 0.75rem 0.8rem 0.85rem; }
 .campaign-member-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
