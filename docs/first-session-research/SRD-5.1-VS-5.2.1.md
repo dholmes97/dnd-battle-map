@@ -1,0 +1,44 @@
+# D&D SRD 5.1 compared with 5.2.1
+
+Reviewed November 28, 2026. [First-session research overview](README.md) · [Content and licensing notes](SOURCES-LICENSING.md)
+
+**SRD 5.1** is the open reference for the 2014 fifth-edition rules. **SRD 5.2.1** is the open reference for the revised 2024 rules, labeled **5.5e** on D&D Beyond. The basic play loop carries over. Players describe an action, the DM decides whether it calls for a roll, and a d20 plus modifiers resolves most uncertain outcomes. Both references use the same six abilities, Armor Class, Hit Points, proficiency, and advantage or disadvantage. The revised reference adds practical guidance and options while changing individual rules, classes, spells, and creature stats. [Wizards’ SRD comparison](https://www.dndbeyond.com/srd) · [Wizards’ conversion guide](https://media.dndbeyond.com/compendium-images/srd/guide/converting-to-srd-5.2.1.pdf)
+
+## Character creation
+
+| Topic | SRD 5.1 | SRD 5.2.1 |
+| --- | --- | --- |
+| Where ability bonuses come from | The original ancestry rules, labeled race in the document, generally grant the increases. The one sample background is Acolyte. | Background grants the increases and an Origin feat. Choose +2 and +1 across two of the background’s eligible abilities, or +1 to all three. The four backgrounds are Acolyte, Criminal, Sage, and Soldier. |
+| Species options | Includes Half-Elf and Half-Orc. | Uses the term species and adds Goliath and Orc. Half-Elf and Half-Orc are outside this SRD. Traits on shared choices change too. |
+| Classes and subclasses | Twelve classes, with one included subclass for each. Class-specific timing varies. Cleric takes its Life Domain at level 1, while Fighter and Rogue get their subclass at level 3. | Twelve revised classes, with one included subclass for each and subclass entry at level 3. Cleric instead starts with a level-1 Divine Order choice. Fighter starts with two uses of Second Wind, and both Fighter and Rogue gain Weapon Mastery at level 1. |
+| Feats and combat choices | Grappler is the one fully presented named feat. The classes and equipment have the 2014 versions of their features and properties. | Retains a revised Grappler and adds 15 feats. The new options include Origin feats, Fighting Style feats, and late-game Epic Boons. Eligible characters can unlock weapon-specific effects such as Graze or Push. |
+| Guidance | Character options and starting details are spread across the race, class, background, and equipment sections. | Includes a step-by-step character creation chapter, recommended standard-array assignments by class, and explicit options for standard array, rolled scores, and point buy. |
+
+[SRD 5.1, Races, Classes, Backgrounds, and Feats](https://media.dndbeyond.com/compendium-images/srd/5.1/SRD_CC_v5.1.pdf) · [SRD 5.2.1, Character Creation and Character Origins](https://media.dndbeyond.com/compendium-images/srd/5.2/SRD_CC_v5.2.1.pdf) · [Wizards’ conversion guide, Classes and Feats](https://media.dndbeyond.com/compendium-images/srd/guide/converting-to-srd-5.2.1.pdf)
+
+## Rules a new table is likely to notice
+
+| Situation | SRD 5.1 | SRD 5.2.1 |
+| --- | --- | --- |
+| **Surprise** | A surprised creature cannot move or act on its first turn or react before that turn ends. | The creature rolls initiative with disadvantage and can still take its first turn. |
+| **Grappling or shoving** | An opposed ability check. The initiator uses Athletics, and the target generally chooses Athletics or Acrobatics. | An Unarmed Strike option. For the ordinary grapple or shove, the target chooses a Strength or Dexterity save against 8 + the initiator’s Strength modifier + proficiency bonus. Escaping a grapple still uses an ability check, now against the escape DC. |
+| **Casting several spells on a turn** | Casting a bonus-action spell limits any other spell cast on that turn to a one-action cantrip. | You can spend at most one spell slot to cast a spell on a given turn. Cantrips and other slot-free casts still follow their own casting times and feature restrictions. A reaction on another creature’s turn occurs on a different turn. |
+| **Healing** | Healing Word with a first-level slot restores 1d4 plus the casting modifier. Drinking or administering a Potion of Healing takes an action. | Healing Word with a first-level slot restores 2d4 plus the casting modifier. Drinking or administering a Potion of Healing takes a Bonus Action. |
+| **Exhaustion and recovery** | Exhaustion uses a table of cumulative effects. A long rest restores spent Hit Dice up to half the character’s total, with a minimum of one die. | Each level of Exhaustion applies −2 to D20 Tests and costs 5 feet of Speed. A long rest restores all spent Hit Point Dice. |
+
+[SRD 5.1, Combat, Spellcasting, Resting, and Conditions](https://media.dndbeyond.com/compendium-images/srd/5.1/SRD_CC_v5.1.pdf) · [SRD 5.2.1, Playing the Game, Equipment, Spells, and Rules Glossary](https://media.dndbeyond.com/compendium-images/srd/5.2/SRD_CC_v5.2.1.pdf) · [Wizards’ spell changes](https://www.dndbeyond.com/posts/1762-4-key-changes-to-spells-in-the-2024-players)
+
+## DM reference and content coverage
+
+- **Better at-table lookup.** 5.2.1 has a table of contents, a dedicated Rules Glossary, and clearer procedures for exploration and social interaction. Its action vocabulary includes Influence, Study, Magic, and Utilize. The first two give the DM named procedures for common actions, while Magic and Utilize cover familiar activities under revised terms. [SRD 5.2.1, Playing the Game and Rules Glossary](https://media.dndbeyond.com/compendium-images/srd/5.2/SRD_CC_v5.2.1.pdf) · [Wizards’ conversion guide](https://media.dndbeyond.com/compendium-images/srd/guide/converting-to-srd-5.2.1.pdf)
+- **Encounter prep.** 5.2.1 includes an explicit low, moderate, and high XP budget by party level, which the DM multiplies by party size and spends using creature XP. It also includes guidance for environmental effects and creating backgrounds. 5.1 includes monster Challenge Ratings and XP. The revised document’s budget and organization are particularly useful for a standalone DM helper. [SRD 5.1, Monsters](https://media.dndbeyond.com/compendium-images/srd/5.1/SRD_CC_v5.1.pdf) · [SRD 5.2.1, Gameplay Toolbox](https://media.dndbeyond.com/compendium-images/srd/5.2/SRD_CC_v5.2.1.pdf#page=202)
+- **Different stat blocks.** Modern blocks include an explicit initiative entry and display each ability’s save modifier. Familiar entries can change both numbers and creature type. For example, the 5.1 Goblin is a Humanoid with 7 HP, while its revised Goblin Warrior counterpart is Fey with 10 HP. 5.2.1 also includes distinct Goblin Minion and Goblin Boss blocks. Some old entries were omitted. Wizards provides a mapping where appropriate, such as using Scout for the 5.1 Lizardfolk stat block. [SRD 5.1 Goblin](https://media.dndbeyond.com/compendium-images/srd/5.1/SRD_CC_v5.1.pdf#page=315) · [SRD 5.2.1 Goblins](https://media.dndbeyond.com/compendium-images/srd/5.2/SRD_CC_v5.2.1.pdf#page=290) · [Wizards’ monster conversions](https://media.dndbeyond.com/compendium-images/srd/guide/converting-to-srd-5.2.1.pdf#page=14)
+- **More open options, with some omissions.** Wizards lists 20 additional spells, including Dissonant Whispers, Hex, and Ice Knife, and 15 additional magic items in the revised release. The old Between Adventures section and the fantasy-historical pantheons and planes sections were omitted. The revised reference includes its own crafting guidance but still offers a subset of the full commercial game. [Wizards’ SRD scope and differences](https://www.dndbeyond.com/srd)
+
+## What this means for the beginner campaign
+
+Use **5.2.1** for the guided builder, first-turn handout, and DM reference. Its structured character-creation chapter and encounter guidance suit our self-contained session. Weapon Mastery, Origin feats, and the revised spell rules introduce a few more decisions at level 1. Offer curated defaults and teach those rules when an action brings them into play. Put the rules version on character sheets, rule cards, and instructional handouts.
+
+If an established table chooses **5.1**, use its class progression, spell rules, and native monster values by default. Reuse shared concepts such as an ordinary d20 check, and keep version-sensitive content tied to the campaign. Both documents are available under CC BY 4.0 with separate attribution notices. SRD 5.1 also has an OGL release. [Wizards’ guidance on using both SRDs](https://www.dndbeyond.com/srd) · [Local character builder proposal](CHARACTER-CREATION.md) · [Local DM and handout proposal](DM-TOOLING.md)
+
+Most ordinary creatures can be run under either campaign ruleset. The [creature compatibility notes](CREATURE-EDITION-COMPATIBILITY.md) cover initiative, action and condition differences, and how to handle the published block when it comes from the other edition.

@@ -2,7 +2,7 @@
 
 Each catalog record is ready to place without setup: name, family/type, size, average HP, hit dice, armor class, challenge rating, and walk/fly/swim/climb/burrow speeds. Placing a creature initializes current and maximum HP to its average HP.
 
-Metadata for standard creatures is derived from the open D&D System Reference Document. All creature artwork in this project is newly generated for this catalog and must not reproduce published monster illustrations.
+The catalog draws from Wizards’ System Reference Documents, four Kobold Press bestiaries, and project and campaign material. Some creatures were added through scenario provisioning. Token art was generated for this project, with some early designs grounded in campaign references. Catalog artwork must not reproduce published monster illustrations. The [creature library provenance audit](first-session-research/CREATURE-LIBRARY-PROVENANCE.md) records the source inventory, licensing scope, and attribution gaps.
 
 This work includes material from the System Reference Document 5.1/5.2 by Wizards of the Coast LLC, available under the [Creative Commons Attribution 4.0 International License](https://creativecommons.org/licenses/by/4.0/legalcode).
 
