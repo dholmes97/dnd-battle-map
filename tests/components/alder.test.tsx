@@ -57,6 +57,39 @@ describe("first session tools", () => {
       ],
     });
   });
+  it("previews the previous level for a DM, allows cancellation and never submits the build", async () => {
+    const user = userEvent.setup();
+    const dm: CampaignAccessSummary = {
+      ...campaign, role: "dm",
+      characters: [{ ...campaign.characters[0], hero: { ...hero, level: 2, revision: 7 } }],
+    };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({ error: "The sheet changed in another window." }, { status: 409 }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    render(<HeroHall campaign={dm} />);
+    await user.click(button("Bram Ironbank · Lv 2 sheet"));
+    await user.click(button("Level down"));
+    expect(screen.getByText("Max HP 22 → 13")).toBeTruthy();
+    expect(screen.getByText("Action Surge 1 → 0")).toBeTruthy();
+    await user.click(button("Keep level"));
+    expect(fetcher).not.toHaveBeenCalled();
+    await user.click(button("Level down"));
+    await user.click(button("Lower level"));
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({
+      intent: "lower", characterId: "a", revision: 7,
+    });
+    expect(await screen.findByText("The sheet changed in another window.")).toBeTruthy();
+    expect(button("Keep level")).toBeTruthy();
+  });
+  it("keeps both level changes off the player's sheet", async () => {
+    render(<HeroHall campaign={{
+      ...campaign, characters: [{ ...campaign.characters[0], hero: { ...hero, level: 2 } }],
+    }} />);
+    await userEvent.click(button("Bram Ironbank · Lv 2 sheet"));
+    expect(screen.queryByRole("button", { name: /Level (up|down)/ })).toBeNull();
+    expect(button("Print / Save PDF")).toBeTruthy();
+  });
   it("shows origin spells, manual reminders and credit on portable sheets", () => {
     render(<HeroSheet hero={{ ...preset("Cleric"), level: 3 }} />);
     expect(screen.getByText(/Only one spell slot/)).toBeTruthy();

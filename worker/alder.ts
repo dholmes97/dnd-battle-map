@@ -1,4 +1,4 @@
-import { classes, portrait, preset, readBuild, sheet, suggest, type Hero } from "../shared/hero.ts";
+import { classes, portrait, preset, readBuild, sheet, stepHeroLevel, suggest, type Hero } from "../shared/hero.ts";
 import { emptyJournal, type Plan } from "../shared/journal.ts";
 import { defaultSharedFogPolygon } from "../shared/fog-of-war.ts";
 import { MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN } from "../shared/resource-limits.ts";
@@ -174,7 +174,7 @@ export async function saveHero(
   body: Record<string, unknown>,
   die: () => number,
 ) {
-  const advancing = body.intent === "advance";
+  const levelChange = body.intent === "advance" || body.intent === "lower" ? body.intent : null;
   const record = await db
     .prepare(
       `SELECT cm.id, cm.hero_revision,cm.hero_draft,c.score_method,cc.id AS character_id,cc.hero_json
@@ -186,9 +186,9 @@ export async function saveHero(
     )
     .bind(
       campaign,
-      +advancing,
+      levelChange ? 1 : 0,
       identity,
-      +advancing,
+      levelChange ? 1 : 0,
       typeof body.characterId === "string" ? body.characterId : "",
       identity,
     )
@@ -200,7 +200,7 @@ export async function saveHero(
       character_id: string | null;
       hero_json: string | null;
     }>();
-  if (!record) return "Only the player can build this hero. The DM awards levels.";
+  if (!record) return "Only the player can build this hero. Only the campaign DM can change levels.";
   if (
     !record.character_id &&
     (await db
@@ -210,7 +210,7 @@ export async function saveHero(
   )
     return "This membership uses an external character.";
   const current: Hero = record.hero_json ? JSON.parse(record.hero_json) : preset("Fighter");
-  if (advancing ? current.revision !== body.revision : record.hero_revision !== body.revision)
+  if (levelChange ? current.revision !== body.revision : record.hero_revision !== body.revision)
     return "This hero changed. Reopen the campaign to load the current sheet.";
   const draft: Hero = record.hero_draft ? JSON.parse(record.hero_draft) : current;
   const quick = body.intent === "quick";
@@ -219,23 +219,19 @@ export async function saveHero(
   if (quick && (!pregen || (current.rolls.length && pregen !== current.career)))
     return "Keep the current class or use the builder for rolled heroes.";
   const ready = pregen && !current.rolls.length ? { ...preset(pregen), level: current.level } : current;
-  const h = advancing
-    ? current
+  const h = levelChange
+    ? stepHeroLevel(current, levelChange)
     : quick
       ? readBuild({ ...ready, name: body.name, pronouns: body.pronouns, motive: body.motive }, ready)
       : readBuild(body.hero, draft);
+  if (levelChange && !h) return "Starter heroes must stay between levels 1 and 3.";
   if (
     !h ||
     typeof body.intent !== "string" ||
-    !["quick", "roll", "finish", "draft", "activate", "advance"].includes(body.intent)
+    (!levelChange && !["quick", "roll", "finish", "draft", "activate"].includes(body.intent))
   )
     return "Review the character choices.";
-  const activate = quick || advancing || body.intent === "activate";
-  if (advancing) {
-    if (h.level >= 3) return "Level 3 is the end of the starter path.";
-    h.level = h.level === 1 ? 2 : 3;
-    draft.level = h.level;
-  }
+  const activate = quick || !!levelChange || body.intent === "activate";
   if (body.intent === "roll" || body.intent === "finish") {
     if (record.score_method !== "roll" || h.rolls.length >= 6) return "These ability scores are already set.";
     const limit = body.intent === "roll" ? h.rolls.length + 1 : 6;
@@ -254,8 +250,8 @@ export async function saveHero(
     db
       .prepare("UPDATE campaign_memberships SET hero_draft=?,hero_revision=hero_revision+1 WHERE id=?")
       .bind(
-        (advancing || quick) && record.hero_draft
-          ? JSON.stringify(draft)
+        (levelChange || quick) && record.hero_draft
+          ? JSON.stringify({ ...draft, level: h.level })
           : activate
             ? null
             : JSON.stringify(h),
@@ -263,7 +259,7 @@ export async function saveHero(
       ),
   ];
   if (activate) {
-    if (!quick && !advancing && record.score_method === "roll" && h.rolls.length !== 6)
+    if (!quick && !levelChange && record.score_method === "roll" && h.rolls.length !== 6)
       return "Roll all six scores before activation.";
     if (h.name.length < 2) return "Enter a name of at least two characters.";
     if (

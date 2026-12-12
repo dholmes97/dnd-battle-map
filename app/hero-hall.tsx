@@ -11,7 +11,9 @@ import {
   preset,
   scorePool,
   sheet,
+  stepHeroLevel,
   suggest,
+  type LevelChange,
   type Hero,
   type Origin,
   type Ability,
@@ -416,6 +418,66 @@ function QuickHero({
   );
 }
 
+function HeroSheetControls({
+  hero,
+  busy,
+  onChange,
+}: {
+  hero: Hero;
+  busy: boolean;
+  onChange?: (change: LevelChange) => Promise<void>;
+}) {
+  const [change, setChange] = useState<LevelChange | null>(null);
+  const next = change && stepHeroLevel(hero, change);
+  if (!onChange || !next || !change) {
+    return (
+      <div className="al-wrap">
+        <button onClick={() => window.print()}>Print / Save PDF</button>
+        {onChange && stepHeroLevel(hero, "lower") && (
+          <button disabled={busy} onClick={() => setChange("lower")}>Level down</button>
+        )}
+        {onChange && stepHeroLevel(hero, "advance") && (
+          <button disabled={busy} onClick={() => setChange("advance")}>Level up</button>
+        )}
+      </div>
+    );
+  }
+
+  const before = sheet(hero);
+  const after = sheet(next);
+  const resourceNames = new Set([...before.resources, ...after.resources].map((r) => r.name));
+  const capacities = [...resourceNames].map((name) => ({
+    name,
+    from: before.resources.find((r) => r.name === name)?.max ?? 0,
+    to: after.resources.find((r) => r.name === name)?.max ?? 0,
+  }));
+  const lowering = change === "lower";
+  return (
+    <div className="al-box al-stack" role="group" aria-label="Confirm level change">
+      <h3>{lowering ? "Lower" : "Advance"} {hero.name} to level {next.level}?</h3>
+      <div className="al-wrap">
+        <strong>Max HP {before.maxHp} → {after.maxHp}</strong>
+        {capacities.filter((r) => r.from !== r.to).map((r) => (
+          <span key={r.name}>{r.name} {r.from} → {r.to}</span>
+        ))}
+      </div>
+      {(hero.level === 3 || next.level === 3) && (
+        <p>{paths[hero.career].subclass} features {lowering ? "return at level 3" : "become available"}.</p>
+      )}
+      <p>
+        You can reverse this change here. Scores and character choices stay the same.
+        Existing encounters keep their sheets until you import the update in Set up.
+      </p>
+      <div className="al-wrap">
+        <button disabled={busy} onClick={() => setChange(null)}>Keep level</button>
+        <button className="al-gold" disabled={busy} onClick={() => void onChange(change)}>
+          {busy ? "Saving…" : lowering ? "Lower level" : "Award level"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function HeroHall({
   campaign,
   onAccess,
@@ -425,14 +487,12 @@ export function HeroHall({
 }) {
   const [open, setOpen] = useState(""),
     [busy, setBusy] = useState(false),
-    [confirm, setConfirm] = useState(false),
     [message, setMessage] = useState("");
   const heroes = campaign.characters.filter((c) => c.hero);
   const viewing = heroes.find((c) => c.id === open),
     dm = campaign.role === "dm";
   const choose = (id: string) => {
     setMessage("");
-    setConfirm(false);
     setOpen(id);
   };
   const submit = async (body: object) => {
@@ -506,40 +566,20 @@ export function HeroHall({
             </>
           ) : viewing?.hero ? (
             <div className="al-stack">
-              <div className="al-wrap">
-                <button onClick={() => window.print()}>Print / Save PDF</button>
-                {dm && viewing.hero.level < 3 && (
-                  <button onClick={() => setConfirm(!confirm)}>Level up</button>
-                )}
-              </div>
-              {confirm && (
-                <div className="al-box">
-                  <p>
-                    Advance {viewing.name} to level {viewing.hero.level + 1}? This adds features and increases
-                    maximum HP to {sheet({ ...viewing.hero, level: viewing.hero.level === 1 ? 2 : 3 }).maxHp}.
-                    Existing encounters keep their current sheet. This award is permanent.
-                  </p>
-                  <button disabled={busy} onClick={() => setConfirm(false)}>
-                    Keep level
-                  </button>{" "}
-                  <button
-                    className="al-gold"
-                    disabled={busy}
-                    onClick={async () => {
-                      if (
-                        await submit({
-                          intent: "advance",
-                          characterId: viewing.id,
-                          revision: viewing.hero?.revision,
-                        })
-                      )
-                        setConfirm(false);
-                    }}
-                  >
-                    Award level
-                  </button>
-                </div>
-              )}
+              <HeroSheetControls
+                key={viewing.id + "-" + viewing.hero.revision}
+                hero={viewing.hero}
+                busy={busy}
+                onChange={dm ? async (intent) => {
+                  const saved = await submit({
+                    intent,
+                    characterId: viewing.id,
+                    revision: viewing.hero?.revision,
+                  });
+                  const hero = saved?.characters.find((c) => c.id === viewing.id)?.hero;
+                  if (hero) setMessage(`${hero.name} is now level ${hero.level}.`);
+                } : undefined}
+              />
               {message && <p role="status">{message}</p>}
               <HeroSheet hero={viewing.hero} />
             </div>

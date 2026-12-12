@@ -136,6 +136,16 @@ export type Hero = {
   revision: number;
 };
 
+export type LevelChange = "advance" | "lower";
+
+// Campaign sheets derive HP, class features, and resources from the stored build.
+// A level change never creates a new build or rerolls the character's scores.
+export function stepHeroLevel(hero: Hero, change: LevelChange): Hero | null {
+  const level = hero.level + (change === "advance" ? 1 : -1);
+  if (level !== 1 && level !== 2 && level !== 3) return null;
+  return { ...hero, level };
+}
+
 export const portrait = (c: Career) => `/alder/${c.toLowerCase()}-v1.webp`;
 export const signed = (v: number) => (v < 0 ? String(v) : "+" + v);
 export const bestThree = (dice: number[]) => dice.reduce((a, b) => a + b, 0) - Math.min(...dice);

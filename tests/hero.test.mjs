@@ -11,6 +11,7 @@ import {
   readBuild,
   scorePool,
   sheet,
+  stepHeroLevel,
   suggest,
 } from "../shared/hero.ts";
 import { validateCombatActionValues } from "../shared/combat-rolling.ts";
@@ -103,6 +104,25 @@ test("every path, origin, tier and training combination has legal roll profiles 
       .actions[0].attackBonus,
     7,
   );
+});
+
+test("every starter class can return to the same sheet without rerolling or changing choices", () => {
+  for (const career of classes) {
+    const original = Object.freeze({
+      ...preset(career, Array.from({ length: 6 }, (_, i) => [i + 1, 4, 5, 2])),
+      choice: 1, name: "Wren", motive: "Finish the journey", revision: 8,
+    });
+    assert.equal(stepHeroLevel(original, "lower"), null);
+    const second = stepHeroLevel(original, "advance");
+    const third = stepHeroLevel(second, "advance");
+    assert.equal(stepHeroLevel(third, "advance"), null);
+    assert.deepEqual(third, { ...original, level: 3 });
+    assert.ok(sheet(third).maxHp > sheet(second).maxHp);
+    const lowered = stepHeroLevel(third, "lower");
+    assert.deepEqual(sheet(lowered), sheet(second));
+    assert.deepEqual(stepHeroLevel(lowered, "lower"), original);
+    assert.deepEqual(sheet(stepHeroLevel(lowered, "advance")), sheet(third));
+  }
 });
 
 test("rolled dice, levels and versions cannot be substituted by submitted draft values", () => {

@@ -56,6 +56,23 @@ test("a DM and two players can build, prepare, share a clue and resolve a check"
     await expect(page.getByRole("heading", { name })).toBeVisible();
     await expectPartyPortraits(page);
     await capture(page, "home");
+    await click(page, "Nessa Goldwake · Lv 1 sheet");
+    await expect(page.getByRole("button", { name: "Level down" })).toHaveCount(0);
+    for (const level of [2, 3]) {
+      await click(page, "Level up");
+      await click(page, "Award level");
+      await expect(page.getByText(`Nessa Goldwake is now level ${level}.`)).toBeVisible();
+    }
+    await expect(page.getByRole("button", { name: "Level up" })).toHaveCount(0);
+    await click(page, "Level down");
+    await expect(page.getByText("Level 2 slots 2 → 0")).toBeVisible();
+    await click(page, "Lower level");
+    await expect(page.getByText("Nessa Goldwake is now level 2.")).toBeVisible();
+    await click(page, "Level down");
+    await click(page, "Lower level");
+    await expect(page.getByText("Nessa Goldwake is now level 1.")).toBeVisible();
+    await click(page, "Close guide");
+    await expect(page.getByRole("button", { name: "Nessa Goldwake · Lv 1 sheet" })).toBeVisible();
     for (const [p, who] of [
       [first, "Barry"],
       [other, "Kevin"],
