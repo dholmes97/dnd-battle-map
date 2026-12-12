@@ -15,7 +15,8 @@ test("mail reply client reserves, records, and classifies through only the bound
     process.env.SCENARIO_PROVISIONING_TOKEN = "test-scenario-provisioning-token-000001";
     process.env.BATTLE_MAP_SITE_URL = "https://battle-map.example";
     globalThis.fetch = async (url, init) => {
-      calls.push({ url, init, body: JSON.parse(init.body) });
+      calls.push({ url, init, body: init.body ? JSON.parse(init.body) : undefined });
+      if (init.method === "GET") return response({ job: { id: "job-1", status: "ready" } });
       if (url.endsWith("/mail-replies")) return response({ created: true, reply: { id: "reply-1", responseMarker: "DND-SCENARIO-REPLY:job-1:reply-1" } }, 201);
       if (url.endsWith("/messages")) return response({ created: true, message: { messageId: "gmail-message-1" } }, 201);
       if (url.endsWith("/classify")) return response({ classification: { automationAuthored: true, recovered: false } });
@@ -25,16 +26,19 @@ test("mail reply client reserves, records, and classifies through only the bound
     await runCommand(["reserve", "job-1", "ready"], "reserve");
     await runCommand(["record", "job-1", "reply-1", "gmail-message-1", "thread-1"], "record");
     await runCommand(["classify", "primary", "gmail-message-1", "thread-1", "DND-SCENARIO-REPLY:job-1:reply-1"], "classify");
+    await runCommand(["status", "job-1"], "status");
 
     assert.deepEqual(calls.map((call) => [new URL(call.url).pathname, call.init.method]), [
       ["/api/scenario-provisioning/jobs/job-1/mail-replies", "POST"],
       ["/api/scenario-provisioning/jobs/job-1/mail-replies/reply-1/messages", "POST"],
       ["/api/scenario-provisioning/mail-messages/classify", "POST"],
+      ["/api/scenario-provisioning/jobs/job-1", "GET"],
     ]);
     assert.deepEqual(calls.map((call) => call.body), [
       { kind: "ready" },
       { messageId: "gmail-message-1", threadId: "thread-1" },
       { mailboxKey: "primary", messageId: "gmail-message-1", threadId: "thread-1", responseMarker: "DND-SCENARIO-REPLY:job-1:reply-1" },
+      undefined,
     ]);
     assert.ok(calls.every((call) => call.init.headers.authorization === "Bearer test-scenario-provisioning-token-000001"));
   } finally {

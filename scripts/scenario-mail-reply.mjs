@@ -11,6 +11,9 @@ if (command === "context") {
   const [sender, campaignId, scenarioCode, mailboxKey, threadId] = arguments_;
   if (!sender || arguments_.length > 5) usageFailure();
   result = await apiJson("/api/scenario-provisioning/context", { sender, ...(campaignId ? { campaignId } : {}), ...(scenarioCode && scenarioCode !== "-" ? { scenarioCode } : {}), ...(mailboxKey ? { mailboxKey, threadId } : {}) });
+} else if (command === "status") {
+  requireArguments(command, arguments_, 1);
+  result = await apiJson(`/api/scenario-provisioning/jobs/${encodeURIComponent(arguments_[0])}`, undefined, "GET");
 } else if (command === "reserve") {
   const [jobId, kind] = arguments_;
   requireArguments(command, arguments_, 2);
@@ -37,9 +40,9 @@ if (command === "context") {
 
 console.log(JSON.stringify(result, null, 2));
 
-async function apiJson(path, body) {
+async function apiJson(path, body, method = "POST") {
   const response = await fetch(`${siteUrl}${path}`, {
-    method: "POST",
+    method,
     headers: {
       authorization: `Bearer ${token}`,
       accept: "application/json",
@@ -72,6 +75,8 @@ function cleanSiteUrl(value) {
 function usageFailure() {
   fail([
     "Usage:",
+    "  npm run scenario:mail-reply -- context <sender> [campaignId] [scenarioCode|-] [mailboxKey threadId]",
+    "  npm run scenario:mail-reply -- status <jobId>",
     "  npm run scenario:mail-reply -- reserve <jobId> <clarification|ready|failed>",
     "  npm run scenario:mail-reply -- record <jobId> <replyId> <gmailMessageId> <gmailThreadId>",
     "  npm run scenario:mail-reply -- classify <mailboxKey> <gmailMessageId> <gmailThreadId> [responseMarker]",

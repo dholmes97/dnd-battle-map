@@ -31,6 +31,7 @@
     "catalog:test-png-restoration": "node scripts/test-creature-png-restoration.mjs",
     "scenario:provision": "node scripts/provision-scenario.mjs",
     "scenario:mail-reply": "node scripts/scenario-mail-reply.mjs",
+    "scenario:mail-automation": "node scripts/scenario-mail-automation.mjs",
     "scenario:prepare-handout": "node scripts/prepare-scenario-handout.mjs",
     "scenario:prepare-creature": "node scripts/prepare-creature-art.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --max-warnings 0",

@@ -148,6 +148,18 @@ domain and directly tested.
 
 ## Operational policy
 
+For the local low-context 30-minute poll, configuration is in
+[`automation/scenario-mail-policy.json`](../automation/scenario-mail-policy.json)
+and the worker procedure is in
+[`automation/SCENARIO-MAIL-RUNBOOK.md`](../automation/SCENARIO-MAIL-RUNBOOK.md).
+The deterministic tool bridge handles bounded intake and reply checkpoints;
+only a classified human request loads the full orchestration/asset skills.
+An empty poll makes one connector search and retrieves no production secret.
+This runs as a standalone local automation with a fresh Codex chat each time;
+the old polling chat is not inherited. Normal project instructions and model
+wake-up still apply. Clarification state comes from Gmail plus the durable
+provisioning/reply ledger. It does not require new Gmail authentication or deployment.
+
 Normal scenario creation and revision do not take a production backup. Their
 safety comes from scoped authorization, validation, idempotency, immutable asset
 staging, atomic finalization, audit records, and non-destructive revision

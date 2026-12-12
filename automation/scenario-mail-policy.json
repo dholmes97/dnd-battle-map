@@ -1,0 +1,15 @@
+{
+  "mailboxKey": "personal-gmail",
+  "requestLabel": "D&D Scenario Requests",
+  "processedLabel": "D&D Scenario Requests/Processed",
+  "authorizedSenders": ["uncletev@gmail.com", "dholmes97@gmail.com", "barry7davies@gmail.com", "rscottparsons2@gmail.com"],
+  "rulesDefault": "D&D 5e 2014",
+  "siteOrigin": "https://dnd.fridaylunchcrew.com",
+  "keychainService": "dnd-battle-map-scenario-provisioning",
+  "keychainAccount": "dnd-battle-map",
+  "humanLimit": 1,
+  "housekeepingLimit": 5,
+  "maxSearchPages": 10,
+  "unattendedBoundedRepliesAuthorized": true,
+  "productionFinalizationAuthorized": true
+}
