@@ -8,7 +8,9 @@ import type { CreatureTemplate } from "@/shared/creature-library";
 import type { ParticipantSession, SharedToken } from "@/shared/contracts";
 import { SPELL_EFFECTS, type SpellEffectDefinition } from "@/shared/spell-effects";
 
+import { specimen } from "@/shared/field-guide";
 type CreaturePaletteProps = {
+  edition?: string; onEdition?: (value: string) => void;
   participant: ParticipantSession;
   tokens: SharedToken[];
   playerCharacter: SharedToken | null;
@@ -31,14 +33,17 @@ type CreaturePaletteProps = {
   onLoadMore: () => void;
 };
 
-export function CreaturePalette({ participant, tokens, playerCharacter, creatures, families, query, family, cursor, loading, error, armedId, summonerId, onClose, onSummonerChange, onQueryChange, onFamilyChange, onArm, onDragStart, onDragEnd, onLoadMore }: CreaturePaletteProps) {
+export function CreaturePalette({ edition, onEdition, participant, tokens, playerCharacter, creatures, families, query, family, cursor, loading, error, armedId, summonerId, onClose, onSummonerChange, onQueryChange, onFamilyChange, onArm, onDragStart, onDragEnd, onLoadMore }: CreaturePaletteProps) {
   const armedCreature = creatures.find((creature) => creature.id === armedId);
+  const block = specimen(armedCreature?.id);
   return <section className={`creature-palette${armedCreature ? " is-placement-armed" : ""}`} aria-label="Creature palette">
     <div className="palette-heading"><div><small>Quick placement</small><h2>Creature palette</h2></div><IconActionButton variant="close" label="Close creature palette" onClick={onClose} /></div>
     {armedCreature ? <p className="palette-placement-status" role="status"><strong>{armedCreature.name} selected.</strong> Tap the visible map to place copies.</p> : null}
     {participant.role === "dm"
       ? <label className="palette-controller">Control<select value={summonerId} onChange={(event) => onSummonerChange(event.target.value)}><option value="">DM-controlled creature</option>{tokens.filter((token) => token.kind === "character" && !token.summonerTokenId).map((token) => <option value={token.id} key={token.id}>Summoned by {token.name}</option>)}</select></label>
       : <p className="palette-controller">Anything you place is summoned by {playerCharacter?.name ?? "your character"} and controlled by you.</p>}
+    {onEdition && <label className="palette-controller">Library<select value={edition} onChange={e => { onArm(null); onEdition(e.target.value) }}><option value="">All creatures</option><option value="5.2.1">Starter · 2024</option><option value="5.1">Starter · 2014</option></select></label>}
+    {block && <p className="palette-controller">{block.xp} XP · {block.special} SRD {block.release} p. {block.page}</p>}
     <div className="palette-search">
       <label><span>Find</span><input type="search" value={query} onChange={(event) => onQueryChange(event.target.value)} placeholder="Search creatures" autoComplete="off" /></label>
       <label><span>Family</span><select value={family} onChange={(event) => onFamilyChange(event.target.value)}><option value="">All</option>{families.map((item) => <option value={item} key={item}>{item}</option>)}</select></label>
@@ -80,7 +85,7 @@ export function SpellPalette({ participant, playerCharacter, armedId, onClose, o
         <span className="spell-copy"><small>{spell.areaLabel}</small><strong>{spell.name}</strong><em>{spell.description}</em></span>
       </button>)}
     </div>
-    {participant.role === "player" ? <p className="palette-controller">Your effects are controlled by {playerCharacter?.name ?? "your character"}.</p> : <p className="palette-controller">DM effects are controlled by Kevin.</p>}
+    {participant.role === "player" ? <p className="palette-controller">Your effects are controlled by {playerCharacter?.name ?? "your character"}.</p> : <p className="palette-controller">DM effects are controlled by {participant.name}.</p>}
     {armedId ? <button className="palette-cancel" onClick={() => onArm(null)}>Cancel spell placement</button> : null}
     <p className="palette-hint">Drag onto the map, or select an effect and click to place it.</p>
   </section>;

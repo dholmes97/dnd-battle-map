@@ -1,3 +1,5 @@
+import { starterStatements, saveHero, title } from "./alder.ts";
+import { secureRollDie } from "./dice.ts";
 import { scenarioCodeFromName } from "../shared/encounter-domain.ts";
 import {
   API_JSON_BODY_MAX_BYTES,
@@ -15,6 +17,7 @@ import { createD1CombatRollRepository } from "./adapters/d1-combat-roll-reposito
 import type { CombatActionProfileRow } from "./ports/combat-roll-repository.ts";
 
 type MembershipRow = {
+  hero_revision: number; hero_draft: string | null; rules_release: string | null; score_method: string | null;
   id: string;
   slug: string;
   name: string;
@@ -24,6 +27,7 @@ type MembershipRow = {
 };
 
 type CharacterRow = {
+  hero_json: string | null;
   id: string;
   campaign_id: string;
   name: string;
@@ -81,9 +85,15 @@ export async function handleCampaignResource(
   env: Env,
   identity: AuthenticatedIdentity,
   campaignId: string,
-  child: "members" | "encounters" | "actions" | "email-delegation" | null,
+  child: "hero" | "members" | "encounters" | "actions" | "email-delegation" | null,
 ): Promise<Response> {
   if (!cleanIdentifier(campaignId)) return json({ error: "Campaign not found." }, { status: 404 });
+  if (child === "hero") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    const body = await readBoundedJsonObject(request, API_JSON_BODY_MAX_BYTES);
+    const error = await saveHero(env.DB, campaignId, identity.id, body, () => secureRollDie(6));
+    return error ? json({ error }, { status: 409 }) : campaignListResponse(env, identity);
+  }
   if (child === "email-delegation") {
     if (request.method !== "PATCH") return methodNotAllowed("PATCH");
     if (!await requireCampaignDm(env, identity.id, campaignId)) return json({ error: "Only this campaign's DM can delegate email preparation." }, { status: 403 });
@@ -116,14 +126,14 @@ export async function campaignListResponse(env: Env, identity: AuthenticatedIden
 
 async function campaignAccess(env: Env, identity: AuthenticatedIdentity) {
   const memberships = await env.DB.prepare(
-    `SELECT c.id, c.slug, c.name, cm.id AS membership_id, cm.role, cm.can_provision_scenarios
+    `SELECT c.id, c.rules_release,c.score_method,cm.hero_revision,cm.hero_draft,c.slug, c.name, cm.id AS membership_id, cm.role, cm.can_provision_scenarios
      FROM campaign_memberships cm
      JOIN campaigns c ON c.id = cm.campaign_id
      WHERE cm.identity_id = ?
      ORDER BY c.name, c.id LIMIT ?`,
   ).bind(identity.id, MAX_CAMPAIGNS).all<MembershipRow>();
   const characters = await env.DB.prepare(
-    `SELECT cc.id, cc.campaign_id, cc.name, cc.class_name, cc.art_asset,
+    `SELECT cc.id, cc.hero_json, cc.campaign_id, cc.name, cc.class_name, cc.art_asset,
             cc.size, cc.speed, cc.armor_class, cc.max_hp,
             controller.identity_id AS controller_identity_id
      FROM campaign_characters cc
@@ -176,6 +186,10 @@ async function campaignAccess(env: Env, identity: AuthenticatedIdentity) {
       return {
         id: membership.id,
         slug: membership.slug,
+        rulesRelease: membership.rules_release ?? "5.1",
+        scoreMethod: membership.score_method ?? undefined,
+        heroDraft: membership.hero_draft ? JSON.parse(membership.hero_draft) : undefined,
+        heroRevision: membership.hero_revision,
         name: membership.name,
         membershipId: membership.membership_id,
         canProvisionScenarios: membership.role === "dm" || Boolean(membership.can_provision_scenarios),
@@ -189,7 +203,9 @@ async function campaignAccess(env: Env, identity: AuthenticatedIdentity) {
           identity: { id: member.identity_id, displayName: member.display_name },
           role: member.role,
           characters: campaignCharacters.filter((character) => character.controller_identity_id === member.identity_id)
-            .map((character) => characterSummary(character, actionRows.results)),
+            .map((character) => membership.role === "dm" || member.identity_id === identity.id
+              ? characterSummary(character, actionRows.results)
+              : { id: character.id, name: character.name, className: character.class_name, artAsset: character.art_asset }),
         })),
         encounters: encounters.results.filter((encounter) => encounter.campaign_id === membership.id).map((encounter) => ({
           code: encounter.code,
@@ -263,6 +279,11 @@ async function createCampaign(request: Request, env: Env, identity: Authenticate
   if (name.length < 3) return json({ error: "Campaign name must be at least three characters." }, { status: 400 });
   const players = await parsePlayers(env, identity.id, body.players);
   if ("error" in players) return json({ error: players.error }, { status: 400 });
+  const starter = body.starter;
+  if (starter !== undefined) {
+    if ((starter !== "array" && starter !== "roll") || players.value.length < 2 || players.value.length > 3 || players.value.some(p => p.character))
+      return json({ error: "Choose two or three players and a score method." }, { status: 400 });
+  }
   const characterNames = players.value.flatMap((player) => player.character ? [player.character.name.toLowerCase()] : []);
   if (new Set(characterNames).size !== characterNames.length) return json({ error: "Character names must be unique within a campaign." }, { status: 409 });
   const count = await env.DB.prepare("SELECT COUNT(*) AS value FROM campaigns").first<{ value: number }>();
@@ -273,8 +294,8 @@ async function createCampaign(request: Request, env: Env, identity: Authenticate
   const dmMembershipId = crypto.randomUUID();
   const playerRows = players.value.map((player, index) => ({ ...player, membershipId: crypto.randomUUID(), sortOrder: (index + 1) * 10 }));
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO campaigns (id, slug, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
-      .bind(campaignId, slug, name, now, now),
+    env.DB.prepare("INSERT INTO campaigns (id, slug, name, created_at, updated_at,rules_release,score_method) VALUES (?, ?, ?, ?, ?,?,?)")
+      .bind(campaignId, slug, name, now, now, starter ? "5.2.1" : "5.1", starter ?? null),
     env.DB.prepare(
       `INSERT INTO campaign_memberships (id, campaign_id, identity_id, role, created_at, updated_at)
        VALUES (?, ?, ?, 'dm', ?, ?)`,
@@ -283,6 +304,7 @@ async function createCampaign(request: Request, env: Env, identity: Authenticate
       `INSERT INTO campaign_memberships (id, campaign_id, identity_id, role, created_at, updated_at)
        VALUES (?, ?, ?, 'player', ?, ?)`,
     ).bind(player.membershipId, campaignId, player.identityId, now, now)),
+    ...(starter ? starterStatements(env.DB, campaignId, await uniqueEncounterCode(env, title), playerRows, now) : []),
     ...playerRows.filter((player) => player.character).map((player) => characterInsert(env, {
       campaignId,
       membershipId: player.membershipId,
@@ -291,7 +313,7 @@ async function createCampaign(request: Request, env: Env, identity: Authenticate
       now,
     })),
   ]);
-  return json(await campaignAccess(env, identity), { status: 201 });
+  return json({ ...await campaignAccess(env, identity), createdId: starter ? campaignId : undefined }, { status: 201 });
 }
 
 async function addCampaignPlayer(request: Request, env: Env, identity: AuthenticatedIdentity, campaignId: string): Promise<Response> {
@@ -487,6 +509,7 @@ async function uniqueEncounterCode(env: Env, name: string): Promise<string> {
 function characterSummary(character: CharacterRow, actionRows: CombatActionProfileRow[] = []) {
   return {
     id: character.id,
+    hero: character.hero_json ? JSON.parse(character.hero_json) : undefined,
     name: character.name,
     className: character.class_name,
     artAsset: character.art_asset,

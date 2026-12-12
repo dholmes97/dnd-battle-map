@@ -21,9 +21,21 @@ The application currently supports:
 - scenario-scoped public/private chat and image handouts; and
 - bounded email-to-scenario provisioning for trusted senders.
 
+## Play a first session
+
+Open **My Campaigns → Start an adventure** to create **The Bell at Alder Crossing**.
+Choose two or three invited friends. They can play immediately or build a level 1 hero.
+The DM opens **Set up → Session guide**. During play the book icon opens the
+table guide with checks, sheets, resource counters, campaign rulings and rules.
+**Try a practice scene** is local and disposable.
+
+See the [first-session guide](docs/ALDER-CROSSING.md) and
+[SRD attribution and art provenance](docs/ALDER-SOURCES.md).
+Force of Nature and external characters keep the manual sheet workflow.
+
 ## Local development
 
-Node.js 26.7.0 is the pinned development and CI baseline. Use the version in
+Node.js 26.12.1 is the pinned development and CI baseline. Use the version in
 `.node-version`; `package.json`, `@types/node`, and every GitHub Actions job are
 kept aligned with it. This build-and-test baseline is separate from the Sites
 runtime, which is governed by the generated Cloudflare Worker compatibility

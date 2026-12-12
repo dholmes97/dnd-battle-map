@@ -13,6 +13,7 @@ import {
 } from "./types.ts";
 
 type ChatHandoutDependencies = {
+  table?: { dm: string; players: string[] };
   repository: ChatHandoutRepository;
   objectStorage: HandoutObjectStorage;
 };
@@ -37,7 +38,7 @@ export async function sendChatMessage(context: ChatHandoutCommandContext<"send-c
     senderName: participant.name,
     senderRole: participant.role,
     requestedRecipientName: payload.recipientName,
-  });
+  }, context.table);
   if (!recipient.allowed) return commandError(recipient.error, 403);
 
   const messageId = services.createId();

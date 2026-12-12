@@ -162,6 +162,8 @@ export const authOauthStates = sqliteTable(
 
 export const campaigns = sqliteTable("campaigns", {
   id: text("id").primaryKey(),
+  rulesRelease: text("rules_release"),
+  scoreMethod: text("score_method"),
   slug: text("slug").notNull(),
   name: text("name").notNull(),
   isQa: integer("is_qa", { mode: "boolean" }).notNull().default(false),
@@ -169,10 +171,20 @@ export const campaigns = sqliteTable("campaigns", {
   updatedAt: integer("updated_at").notNull(),
 }, (table) => [uniqueIndex("idx_campaigns_slug").on(table.slug)]);
 
+export const campaignRulings = sqliteTable("campaign_rulings", {
+  id: text("id").primaryKey(),
+  campaignId: text("campaign_id").notNull().references(() => campaigns.id, { onDelete: "cascade" }),
+  text: text("text").notNull(),
+  isPrivate: integer("is_private", { mode: "boolean" }).notNull(),
+  createdAt: integer("created_at").notNull(),
+}, (table) => [index("idx_rulings_campaign_created").on(table.campaignId, table.createdAt)]);
+
 export const campaignMemberships = sqliteTable(
   "campaign_memberships",
   {
     id: text("id").primaryKey(),
+    heroDraft: text("hero_draft"),
+    heroRevision: integer("hero_revision").notNull().default(0),
     campaignId: text("campaign_id").notNull().references(() => campaigns.id, { onDelete: "cascade" }),
     identityId: text("identity_id").notNull().references(() => identities.id, { onDelete: "cascade" }),
     role: text("role").notNull(),
@@ -190,6 +202,7 @@ export const campaignCharacters = sqliteTable(
   "campaign_characters",
   {
     id: text("id").primaryKey(),
+    hero: text("hero_json"),
     campaignId: text("campaign_id").notNull().references(() => campaigns.id, { onDelete: "cascade" }),
     controllerMembershipId: text("controller_membership_id").notNull().references(() => campaignMemberships.id, { onDelete: "restrict" }),
     name: text("name").notNull(),
@@ -214,6 +227,7 @@ export const campaignCharacters = sqliteTable(
 
 export const encounters = sqliteTable("encounters", {
   id: text("id").primaryKey(),
+  journal: text("journal_json"),
   campaignId: text("campaign_id").references(() => campaigns.id),
   code: text("code").notNull().unique(),
   name: text("name").notNull(),
@@ -503,6 +517,7 @@ export const tokens = sqliteTable(
   "tokens",
   {
     id: text("id").primaryKey(),
+    hero: text("hero_json"),
     encounterId: text("encounter_id")
       .notNull()
       .references(() => encounters.id, { onDelete: "cascade" }),

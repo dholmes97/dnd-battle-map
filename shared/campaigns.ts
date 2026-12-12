@@ -17,6 +17,7 @@ export type HumanIdentity = {
 };
 
 export type CampaignCharacterSummary = {
+  hero?: import("./hero").Hero;
   id: string;
   name: string;
   className: string;
@@ -37,6 +38,10 @@ export type CampaignMemberSummary = {
 };
 
 export type CampaignAccessSummary = {
+  scoreMethod?: "array" | "roll";
+  rulesRelease?: import("./field-guide").Release;
+  heroDraft?: import("./hero").Hero;
+  heroRevision?: number;
   id: string;
   slug: string;
   name: string;
@@ -54,6 +59,7 @@ export type CampaignAccessSummary = {
 };
 
 export type CampaignAccessResponse = {
+  createdId?: string;
   identity: HumanIdentity;
   invitedIdentities: HumanIdentity[];
   items: CampaignAccessSummary[];

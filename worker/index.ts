@@ -1,3 +1,7 @@
+import { secureRollDie } from "./dice.ts";
+import { readTable, readTableJournal, journalCommand } from "./commands/journal-commands.ts";
+import { projectJournal } from "../shared/journal.ts";
+import { encounterProfiles } from "../shared/field-guide.ts";
 import {
   DEFAULT_DEVICE_SIZES,
   DEFAULT_IMAGE_SIZES,
@@ -207,7 +211,7 @@ const HANDOUT_API_ROUTE =
   /^\/api\/encounters\/([^/]+)\/handouts(?:\/([^/]+)(?:\/(thumbnail|display))?)?$/;
 const PRODUCTION_BACKUP_ROUTE = /^\/api\/admin\/production-backup\/(d1|r2(?:\/object)?)$/;
 const AUTH_ROUTE = /^\/api\/auth\/(session|dev-login|logout|google\/start|google\/callback)$/;
-const CAMPAIGN_RESOURCE_ROUTE = /^\/api\/campaigns\/([a-zA-Z0-9-]{1,64})(?:\/(members|encounters|actions|email-delegation))?$/;
+const CAMPAIGN_RESOURCE_ROUTE = /^\/api\/campaigns\/([a-zA-Z0-9-]{1,64})(?:\/(members|encounters|actions|hero|email-delegation))?$/;
 
 const PRODUCTION_BACKUP_PAGE_SIZE = 100;
 
@@ -751,6 +755,10 @@ async function handleCreatureCatalog(request: Request, env: Env): Promise<Respon
   const family = cleanText(url.searchParams.get("family"), 32).toLowerCase();
   const query = cleanText(url.searchParams.get("q"), 48).toLowerCase();
   const filters = ["is_active = 1"];
+  const edition = url.searchParams.get("edition");
+  if (edition === "5.2.1") filters.push("id LIKE 'alder-24-%'");
+  if (edition === "5.1") filters.push("id LIKE 'alder-14-%'");
+  const familyScope = filters.join(" AND ");
   const bindings: Array<string | number> = [];
   if (family) {
     filters.push("family = ?");
@@ -772,7 +780,7 @@ async function handleCreatureCatalog(request: Request, env: Env): Promise<Respon
     .bind(...bindings, limit + 1, offset)
     .all<CreatureCatalogRow>();
   const families = await env.DB.prepare(
-    "SELECT DISTINCT family FROM creature_catalog WHERE is_active = 1 ORDER BY family LIMIT ?",
+    `SELECT DISTINCT family FROM creature_catalog WHERE ${familyScope} ORDER BY family LIMIT ?`,
   ).bind(MAX_CATALOG_FAMILIES).all<{ family: string }>();
   const page = rows.results.slice(0, limit);
   return json({
@@ -1305,14 +1313,6 @@ async function findEncounter(env: Env, code: string): Promise<EncounterRow | nul
     .first<EncounterRow>();
 }
 
-function secureRollDie(sides: number): number {
-  if (!Number.isInteger(sides) || sides < 2 || sides > 100) throw new Error("Invalid die size.");
-  const limit = Math.floor(0x1_0000_0000 / sides) * sides;
-  const values = new Uint32Array(1);
-  do crypto.getRandomValues(values); while (values[0] >= limit);
-  return (values[0] % sides) + 1;
-}
-
 function combatActionFromRow(row: CombatActionProfileRow): CombatActionProfile | null {
   let alternateDamage: unknown = null;
   let extraDamage: unknown = [];
@@ -1738,7 +1738,7 @@ async function encounterState(
   await expireAnnotations(env, encounter);
   encounter = await findEncounter(env, code);
   const tokens = await env.DB.prepare(
-    `SELECT t.id, t.name, t.x, t.y, t.art_asset, t.kind, t.size, t.speed,
+    `SELECT t.hero_json, t.id, t.name, t.x, t.y, t.art_asset, t.kind, t.size, t.speed,
             t.fly_speed, t.swim_speed, t.climb_speed, t.burrow_speed,
             t.armor_class, t.hp, t.max_hp, t.temporary_hp, t.catalog_creature_id, t.is_hidden, t.spell_cone_json,
             t.summoner_token_id, t.campaign_character_id, t.initiative,
@@ -1751,14 +1751,14 @@ async function encounterState(
     .bind(encounter!.id, MAX_TOKENS_PER_ENCOUNTER)
     .all<TokenRow>();
   const characterControllers = await env.DB.prepare(
-    `SELECT cc.id AS character_id, cc.beyond20_character_id, cm.identity_id, i.display_name
+    `SELECT cc.id AS character_id, json_extract(cc.hero_json,'$.revision') AS hero_revision,cc.beyond20_character_id, cm.identity_id, i.display_name
      FROM campaign_characters cc
      JOIN campaign_memberships cm ON cm.id = cc.controller_membership_id
      JOIN identities i ON i.id = cm.identity_id
      WHERE cc.campaign_id = ? AND cc.is_active = 1
      ORDER BY cc.sort_order, cc.id LIMIT ?`,
   ).bind(encounter!.campaign_id, MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN).all<{
-    character_id: string; beyond20_character_id: string | null; identity_id: string; display_name: string;
+    character_id: string; hero_revision: number | null; beyond20_character_id: string | null; identity_id: string; display_name: string;
   }>();
   const dungeonMaster = await env.DB.prepare(
     `SELECT cm.identity_id, i.display_name
@@ -2010,7 +2010,15 @@ async function encounterState(
       resolvedAt: row.resolved_at,
     };
   });
+  const dm = viewer?.role === "dm";
+  const controlled = visibleTokens.filter(t => dm || viewerControls(t));
+  const [table, journal] = await Promise.all([
+    readTable(env.DB, encounter!.campaign_id),
+    readTableJournal(env.DB, encounter!.id, encounter!.campaign_id),
+  ]);
   const projectedState: EncounterState = {
+    table,
+    journal: projectJournal(journal, dm, new Set(controlled.map(t => t.id)), new Set(visibleTokens.map(t => t.id))),
     encounter: {
       code: encounter!.code,
       name: encounter!.name,
@@ -2028,7 +2036,7 @@ async function encounterState(
     },
     grid: { width: encounter!.grid_width, height: encounter!.grid_height, feetPerCell: 5 },
     viewer: viewer ? { id: viewer.id, role: viewer.role } : null,
-    combatActions,
+    combatActions: [...combatActions, ...controlled.flatMap(encounterProfiles)],
     combatRolls,
     damageProposals,
     spellConeHints: viewer?.role === "player" ? tokens.results.flatMap((token) => {
@@ -2046,12 +2054,16 @@ async function encounterState(
     tokens: visibleTokens.map((token) => {
       const controlledByViewer = viewerControls(token);
       const canSeePrivateStats = viewer?.role === "dm" || controlledByViewer;
+      const hero = canSeePrivateStats && token.hero_json ? JSON.parse(token.hero_json) : undefined;
       const sheetCharacter = characterControllers.results.find((row) => row.character_id === token.campaign_character_id);
       const cone = token.kind === SPELL_EFFECT_KIND && token.art_asset === SPELL_CONE_ART
         ? readSpellCone(token.spell_cone_json)
         : null;
       return {
         id: token.id,
+        newerSheet: dm && hero && sheetCharacter?.hero_revision !== hero.revision ? true : undefined,
+        hero,
+        catalogCreatureId: canSeePrivateStats ? token.catalog_creature_id ?? undefined : undefined,
         campaignCharacterId: canSeePrivateStats ? token.campaign_character_id ?? null : null,
         beyond20CharacterId: canSeePrivateStats ? sheetCharacter?.beyond20_character_id ?? null : null,
         canSyncBeyond20: Boolean(sheetCharacter && viewer?.identity_id === sheetCharacter.identity_id && !token.summoner_token_id),
@@ -2456,7 +2468,15 @@ async function handleCommand(
   let outcome: CommandOutcome;
   try {
     switch (request.command) {
-    case "send-chat-message": outcome = await sendChatMessage(chatHandoutContext(request.payload)); break;
+    case "journal":
+      outcome = await journalCommand(baseContext<"journal">(request.payload), mutationDb, () => secureRollDie(20));
+      break;
+    case "send-chat-message":
+      outcome = await sendChatMessage({
+        ...chatHandoutContext<"send-chat-message">(request.payload),
+        table: await readTable(env.DB, encounter.campaign_id),
+      });
+      break;
     case "delete-handout": outcome = await deleteHandout(chatHandoutContext(request.payload)); break;
     case "undo": outcome = await undo(historyContext(request.payload)); break;
     case "redo": outcome = await redo(historyContext(request.payload)); break;
@@ -2895,7 +2915,7 @@ const worker = {
           env,
           identity,
           campaignResourceMatch[1],
-          campaignResourceMatch[2] === "members" || campaignResourceMatch[2] === "encounters" || campaignResourceMatch[2] === "actions" || campaignResourceMatch[2] === "email-delegation"
+          campaignResourceMatch[2] === "hero" || campaignResourceMatch[2] === "members" || campaignResourceMatch[2] === "encounters" || campaignResourceMatch[2] === "actions" || campaignResourceMatch[2] === "email-delegation"
             ? campaignResourceMatch[2]
             : null,
         );

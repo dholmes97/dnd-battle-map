@@ -87,8 +87,8 @@ export function useChatHandouts({ participant, state, sync, canvasRef, setNotice
     ? chatPreferencesStorageKey(participant.name, participant.role, state.encounter.code)
     : null;
   const channels = participant?.role === "dm"
-    ? [{ key: "everyone", label: "Everyone" }, ...CHAT_PLAYER_NAMES.map((name) => ({ key: name, label: name }))]
-    : [{ key: "everyone", label: "Everyone" }, { key: CHAT_DM_NAME, label: "DM" }];
+    ? [{ key: "everyone", label: "Everyone" }, ...(state?.table?.players ?? CHAT_PLAYER_NAMES).map((name) => ({ key: name, label: name }))]
+    : [{ key: "everyone", label: "Everyone" }, { key: state?.table?.dm ?? CHAT_DM_NAME, label: "DM" }];
   const messages = participant && state
     ? state.chatMessages.filter((message) => chatChannelKeyForMessage(message, participant) === activeChannel)
     : [];
@@ -179,7 +179,7 @@ export function useChatHandouts({ participant, state, sync, canvasRef, setNotice
     if (!message && !selectedHandout) return;
     const recipientName = activeChannel === "everyone"
       ? null
-      : participant.role === "dm" ? activeChannel : CHAT_DM_NAME;
+      : participant.role === "dm" ? activeChannel : state?.table?.dm ?? CHAT_DM_NAME;
     const optimisticMessage: SharedChatMessage = {
       id: `pending-chat-${crypto.randomUUID()}`,
       senderName: participant.name,
@@ -250,10 +250,10 @@ export function useChatHandouts({ participant, state, sync, canvasRef, setNotice
         setHandoutPickerOpen(false);
       }
       setNotice(replaceId ? `${title} updated.` : `${title} prepared.`);
+      return result.handoutId;
     } catch (uploadError) {
       setHandoutUploadError(uploadError instanceof Error ? uploadError.message : "The handout could not be saved.");
-    }
-    setHandoutUploading(false);
+    } finally { setHandoutUploading(false); }
   };
 
   const deleteHandout = async (handout: SharedHandout) => {

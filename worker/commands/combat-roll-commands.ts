@@ -1,3 +1,4 @@
+import { encounterProfiles } from "../../shared/field-guide.ts";
 import {
   adjudicatedDamage,
   damageDiceCount,
@@ -105,6 +106,10 @@ export async function rollAttack(context: CombatRollCommandContext<"roll-attack"
       });
   if (!resolution) return commandError("Unable to resolve that attack.", 400);
   const rollId = context.services.createId();
+  if (attacker.hero_json && resolution.keptD20 === 19 && source === "manual-character" && !profileId) {
+    const hero = JSON.parse(attacker.hero_json);
+    if (hero.level === 3 && hero.career === "Fighter") resolution.outcome = "critical";
+  }
   const snapshot = {
     ...values,
     damage: formula,
@@ -289,6 +294,12 @@ async function selectedAction(
   attacker: TokenRow,
 ): Promise<{ values: CombatActionValues; profileId: string | null; source: string } | CommandOutcome> {
   if (context.payload.actionProfileId) {
+    const generated = encounterProfiles(attacker).find(item => item.id === context.payload.actionProfileId);
+    if (generated) {
+      const values = validateCombatActionValues(generated);
+      if (!values) return commandError("Invalid character action.", 409);
+      return { values, profileId: null, source: generated.ownerType === "character" ? "manual-character" : "catalog-maintained" };
+    }
     const profile = await context.repository.findActionForToken(cleanId(context.payload.actionProfileId), attacker);
     if (!profile) return commandError("That combat action is not available to the attacker.", 404);
     const values = actionValues(profile);
@@ -298,7 +309,7 @@ async function selectedAction(
   if (context.participant.role !== "dm" || !context.payload.adHocAction) {
     return commandError("Choose a configured combat action.", 400);
   }
-  if (await context.repository.countActionsForToken(attacker) > 0) {
+  if (encounterProfiles(attacker).length || await context.repository.countActionsForToken(attacker) > 0) {
     return commandError("Use one of this creature's configured combat actions.", 409);
   }
   const values = validateCombatActionValues(context.payload.adHocAction);

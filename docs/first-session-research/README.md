@@ -2,6 +2,8 @@
 
 Research and product proposal · November 27, 2026
 
+The [Alder Crossing play guide](../ALDER-CROSSING.md) describes the implementation, including the level 1–3 paths and the manual rulings that remain with the DM.
+
 Use **2024 fifth-edition rules (5.5e), pinned to Wizards’ SRD 5.2.1**, for an optional beginner campaign. Lead with a guided level-1 builder for Fighter, Rogue, and Cleric. Players make a few meaningful choices, can roll ability scores if the table chooses that method, and get an explained first roll in play. Provide original ready-to-play characters as a quick option, a short original adventure, and in-app help for a first-time DM. The app can serve the reviewed rules and game content itself. The group needs the battle-map sign-in and a way to talk, which can be in person or over an existing call. There is no required D&D Beyond account, paid book, paid VTT, rules API, or hosted AI service. [Wizards SRD release and FAQ](https://www.dndbeyond.com/srd) · [Wizards edition labels](https://www.dndbeyond.com/posts/1804-start-playing-today-with-the-2024-d-d-free-rules)
 
 | Research | What it covers |

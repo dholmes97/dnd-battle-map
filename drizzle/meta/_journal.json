@@ -372,6 +372,20 @@
       "when": 1795898846044,
       "tag": "0052_backfill_creature_sources",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "6",
+      "when": 1797044454953,
+      "tag": "0053_rich_true_believers",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1797045863531,
+      "tag": "0054_campaign_rulings",
+      "breakpoints": true
     }
   ]
 }

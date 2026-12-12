@@ -1,0 +1,677 @@
+/* The folio has its own palette so toolbar, login and classic party styles remain independent. */
+.alder {
+  --sea: #86d6c6;
+  --sand: #f9d69a;
+  --paper: #f5eee0;
+  --edge: #bcd9ca35;
+  font-size: 0.94rem;
+  color: var(--paper);
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  text-align: left;
+  color-scheme: dark;
+}
+.campaign-home-content > .alder,
+.campaign-list-section > .alder {
+  margin-top: 1.4rem;
+}
+.campaign-home-content > .alder + .campaign-scenarios {
+  margin-top: 2rem;
+}
+.alder :is(h2, h3, blockquote) {
+  margin: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  text-wrap: balance;
+  font-weight: 400;
+  color: #fff0d1;
+  line-height: 1.13;
+}
+.alder h2 {
+  font-size: clamp(1.65rem, 4.6vw, 2.25rem);
+  letter-spacing: -0.035em;
+}
+.alder h3 {
+  font-size: 1.45rem;
+  letter-spacing: -0.015em;
+}
+.alder small {
+  display: block;
+  color: var(--sand);
+  font-weight: 680;
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.alder p {
+  font-size: 0.92rem;
+  line-height: 1.48;
+  color: #cbd9d7;
+  margin: 0;
+  white-space: pre-line;
+}
+.alder p:empty {
+  display: none;
+}
+.alder [role="alert"] {
+  color: #ffb29d;
+}
+.alder blockquote {
+  padding: 1rem 1.1rem;
+  font-size: 1.25rem;
+  border-left: 2px solid #d6af6c;
+  background: #f8cd7e08;
+  line-height: 1.43;
+}
+.alder .al-stack,
+.al-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.92rem;
+}
+.alder fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.al-row,
+.al-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+.al-row {
+  justify-content: space-between;
+}
+.al-row > div:first-of-type {
+  flex: 1;
+  min-width: 0;
+}
+.alder :is(.al-pair, .al-skills) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+.alder :is(button:not(.icon-action-button), input, select, textarea),
+.al-guide-open,
+.alder summary {
+  color: var(--paper);
+  font: inherit;
+  font-size: 0.9rem;
+  line-height: 1.25;
+  border: 1px solid var(--edge);
+  border-radius: 0.52rem;
+  min-height: 2.55rem;
+  background: #162d34;
+  padding: 0.62rem 0.84rem;
+  min-width: 0;
+  max-width: 100%;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.alder button:not(.icon-action-button),
+.alder summary {
+  cursor: pointer;
+  font-weight: 600;
+  transition:
+    background-color 0.17s,
+    border-color 0.17s;
+}
+.alder summary {
+  padding: 0.15rem 0;
+  min-height: auto;
+  background: none;
+  border: 0;
+  color: var(--sand);
+}
+.alder details[open] > summary {
+  margin-bottom: 0.7rem;
+}
+.alder :is(button:not(:disabled):hover, summary:hover) {
+  color: #fff;
+  border-color: var(--sea);
+  background-color: #1c4347;
+}
+.alder
+  :is(
+    button:focus-visible,
+    input:focus-visible,
+    textarea:focus-visible,
+    select:focus-visible,
+    a:focus-visible,
+    summary:focus-visible
+  ) {
+  outline: 3px solid #ffdc8c;
+  outline-offset: 2px;
+}
+.alder button:not(.icon-action-button):disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.alder button:not(.icon-action-button)[aria-pressed="true"] {
+  color: #fff7da;
+  border-color: #e6c38b;
+  background-color: #275354;
+  box-shadow: inset 0 0 0 1px #f2c9815c;
+}
+.alder button.al-gold:not(.icon-action-button) {
+  background: linear-gradient(110deg, #f9e1ab, #d4a060);
+  border-color: #edc385;
+  color: #271d10;
+}
+.alder button.al-gold:not(:disabled):hover {
+  filter: brightness(1.1);
+}
+.alder a {
+  font-size: 0.9rem;
+  color: var(--sea);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.alder mark {
+  background: var(--sand);
+  color: #121b1c;
+}
+.alder label {
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--paper);
+  min-width: 0;
+}
+.alder :is(input:not([type="checkbox"]), select, textarea) {
+  font-weight: 400;
+  width: 100%;
+  background: #07161d;
+  color: #fbf6eb;
+}
+.alder textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+.alder input[type="checkbox"] {
+  min-height: 1.1rem;
+  width: 1.1rem;
+  height: 1.1rem;
+  accent-color: #ffc888;
+  margin: 0;
+  flex: none;
+  padding: 0;
+}
+.alder :is(label.al-check, label.al-member) {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  cursor: pointer;
+}
+.alder label.al-member:has(:checked) {
+  border-color: #dcc18a70;
+}
+.alder .al-member > span:last-child {
+  color: #cbd9d7;
+  font-weight: 400;
+}
+.al-face {
+  display: block;
+  flex: none;
+  width: 3rem;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background-size: cover;
+  border: 1px solid #d8bb82;
+}
+.alder .al-box,
+.alder.al-box {
+  border: 1px solid var(--edge);
+  background: linear-gradient(115deg, #10262cf2, #0e1b21f5);
+  border-radius: 0.8rem;
+  padding: 1rem;
+}
+.alder .al-box:not(.al-stack) > :is(p, h3) + :is(p, a, div, h3, button, small),
+.alder .al-box:not(.al-stack) > div + p {
+  margin-top: 0.55rem;
+}
+.alder .al-rule {
+  padding: 0.55rem 0;
+  border-top: 1px solid var(--edge);
+}
+.alder .al-rule p {
+  font-size: 0.84rem;
+}
+.alder .al-credit {
+  border-top: 1px solid var(--edge);
+  padding-top: 0.8rem;
+  font-size: 0.73rem;
+  color: #a8bdbc;
+}
+.alder .al-banner {
+  background:
+    linear-gradient(90deg, #05161dfc, #061922c9 42%, #10141908 98%),
+    linear-gradient(0deg, #0613157d, transparent 60%), url(/alder/crossing-v1.webp);
+  background-size: cover;
+  background-position: 50% 43%;
+  border: 1px solid #f5d69e61;
+  border-radius: 0.9rem;
+  padding: clamp(1.25rem, 3vw, 2rem);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 0.85rem;
+  min-height: 15rem;
+  box-shadow:
+    0 1rem 2rem #0003,
+    inset 0 0 3.5rem #01111a44;
+}
+.alder .al-banner p {
+  color: #f9f4e9;
+  max-width: 24rem;
+  text-shadow: 0 1px 8px #000;
+}
+.alder .al-banner h2 {
+  max-width: 22rem;
+}
+.alder .al-invite h2 {
+  color: #ffedca;
+  font-size: clamp(2rem, 4vw, 3.35rem);
+  line-height: 0.99;
+}
+.alder .al-invite {
+  min-height: 20rem;
+  justify-content: center;
+}
+.alder .al-invite .al-wrap {
+  margin-top: 0.35rem;
+}
+.alder .al-map-study {
+  width: 100%;
+  aspect-ratio: 1.5;
+  background: url(/assets/full-map-thumbnails/alder-waterworks-01.jpg) center/cover;
+  position: relative;
+  border-radius: 0.55rem;
+}
+.alder .al-map-study span {
+  width: 6%;
+  aspect-ratio: 1;
+  border: 2px solid var(--sand);
+  position: absolute;
+  top: 43%;
+  left: 13%;
+  border-radius: 50%;
+  background-size: cover;
+}
+.alder-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 280;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: #020b10ce;
+  backdrop-filter: blur(8px);
+}
+.alder.al-folio,
+.alder.al-drawer {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 90% -15%, #27505299, transparent 51%), #09181e;
+  border: 1px solid #c49e6466;
+  border-radius: 1.1rem;
+  box-shadow: 0 18px 90px #000a;
+  width: min(100%, 45rem);
+  max-height: calc(100dvh - 2rem);
+}
+.al-head,
+.al-drawer > header {
+  border-bottom: 1px solid #dcc4993d;
+  padding: 1.2rem 1.4rem;
+  flex: none;
+}
+.al-head h2,
+.al-drawer h2 {
+  margin-top: 0.25rem;
+}
+.al-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 1.3rem;
+  min-height: 0;
+  scrollbar-color: #537579 transparent;
+}
+.alder .al-footer {
+  position: sticky;
+  bottom: -1.3rem;
+  background: #09181ef7;
+  padding: 1rem 0;
+  border-top: 1px solid var(--edge);
+  margin-bottom: -1rem;
+}
+.alder .al-footer p {
+  margin-bottom: 0.5rem;
+  color: var(--sand);
+}
+.al-paths {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+.alder .al-paths button:not(.icon-action-button) {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  text-align: left;
+  font-weight: 500;
+  background-size: cover;
+  background-position: center;
+  aspect-ratio: 0.7;
+  font-size: 0.8rem;
+  color: #eee8d8;
+  text-shadow: 0 1px 4px #000;
+  padding: 0.75rem;
+}
+.alder .al-paths button[aria-pressed="true"] {
+  outline: 2px solid var(--sand);
+  outline-offset: 2px;
+}
+.al-paths b {
+  font:
+    1.5rem Georgia,
+    serif;
+  color: var(--sand);
+}
+.al-assign,
+.al-stats {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+.al-assign label,
+.al-stats > span {
+  text-align: center;
+  font-size: 0.77rem;
+}
+.alder .al-assign select {
+  padding: 0.4rem;
+  font-size: 0.8rem;
+}
+.al-stats > span {
+  display: grid;
+  gap: 0.1rem;
+  padding: 0.55rem 0.2rem;
+  color: #c9d7d6;
+  background: #356e6e30;
+  border-radius: 0.5rem;
+}
+.al-stats b {
+  color: #fbf2dc;
+  font:
+    1.55rem Georgia,
+    serif;
+}
+.al-stats small {
+  font-size: 0.64rem;
+  letter-spacing: 0.04em;
+}
+.al-stats strong {
+  font-size: 0.75rem;
+  color: var(--sea);
+}
+.al-sheet img {
+  border-radius: 50%;
+  border: 2px solid #c4ac79;
+}
+.al-dice {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+  gap: 0.5rem;
+}
+.al-dice > div {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.al-dice :is(b, del),
+.al-result {
+  background: #24474a;
+  border: 1px solid #c4a77066;
+  border-radius: 0.5rem;
+  color: var(--sand);
+  padding: 0.55rem 0.77rem;
+}
+.al-result strong {
+  font:
+    1.45rem Georgia,
+    serif;
+}
+.al-dice del {
+  opacity: 0.59;
+}
+.al-dice strong {
+  padding-left: 0.25rem;
+  font-size: 1.23rem;
+}
+.al-guide-open {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  color: #ffe4ac;
+  font-weight: 600;
+  width: 100%;
+  margin: 0.6rem 0;
+  border-color: #b09664;
+}
+.al-tome {
+  position: relative;
+}
+.al-tome b {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  display: grid;
+  place-items: center;
+  width: 1.1rem;
+  height: 1.1rem;
+  color: #0b1f23;
+  background: #ffcd74;
+  border-radius: 50%;
+  font-size: 0.73rem;
+}
+.alder.al-prompt {
+  position: fixed;
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  left: 1rem;
+  z-index: 35;
+  max-width: 90vw;
+}
+.alder.al-prompt button:not(.icon-action-button) {
+  border: 1px solid var(--sand);
+  color: var(--sand);
+  box-shadow: 0 0 25px #072027b0;
+}
+.alder.al-drawer {
+  position: fixed;
+  z-index: 46;
+  top: 4.5rem;
+  right: 1rem;
+  width: min(27.5rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 5.5rem - env(safe-area-inset-bottom));
+}
+.al-drawer > header {
+  padding: 1rem;
+  gap: 0.7rem;
+}
+.al-drawer .al-scroll {
+  padding: 1rem;
+}
+.alder .al-drawer h2,
+.al-drawer h2 {
+  font-size: 1.45rem;
+}
+.alder.al-drawer nav {
+  gap: 0.4rem;
+}
+.alder.al-drawer nav button:not(.icon-action-button) {
+  padding: 0.45rem 0.6rem;
+  font-size: 0.82rem;
+  min-height: 2.05rem;
+}
+.al-drawer .al-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.alder-veil,
+.al-drawer {
+  isolation: isolate;
+}
+.al-drawer meter {
+  width: 100%;
+}
+@media (max-width: 640px) {
+  .alder-veil {
+    padding: 0.4rem;
+  }
+  .alder.al-folio {
+    max-height: calc(100dvh - 0.8rem);
+  }
+  .alder .al-head,
+  .alder .al-scroll {
+    padding: 0.95rem;
+  }
+  .alder .al-footer {
+    bottom: -0.95rem;
+  }
+  .alder .al-banner {
+    background-position: 70% 45%;
+    box-shadow: inset 0 0 0 100vw #02111a31;
+  }
+  .al-paths {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .alder :is(.al-footer, .al-steps) button:not(.icon-action-button) {
+    padding: 0.45rem 0.42rem;
+    font-size: 0.8rem;
+    flex: 1;
+  }
+  .alder .al-footer .al-wrap,
+  .alder .al-steps {
+    gap: 0.33rem;
+    flex-wrap: nowrap;
+  }
+  .alder .al-steps button:not(.icon-action-button) {
+    font-size: 0.74rem;
+    padding: 0.4rem 0.15rem;
+  }
+  .alder .al-footer button.al-gold:not(.icon-action-button) {
+    flex: 1.4;
+  }
+  .alder .al-paths button:not(.icon-action-button) {
+    aspect-ratio: 0.95;
+  }
+  .al-assign,
+  .al-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .alder :is(input:not([type="checkbox"]), select, textarea) {
+    font-size: 1rem;
+  }
+  .alder.al-drawer {
+    right: 0.38rem;
+    width: calc(100vw - 0.76rem);
+    top: max(0.38rem, env(safe-area-inset-top));
+    max-height: calc(100dvh - 1rem - env(safe-area-inset-bottom) - env(safe-area-inset-top));
+  }
+  .alder .al-box {
+    padding: 0.8rem;
+  }
+  .al-sheet img {
+    width: 4rem;
+  }
+  .alder label.al-member {
+    flex-wrap: wrap;
+  }
+}
+@media (max-height: 480px) {
+  .alder.al-drawer {
+    top: 0.25rem;
+    max-height: calc(100dvh - 0.5rem);
+    overflow: auto;
+  }
+  .al-drawer .al-scroll {
+    overflow: visible;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .al-folio,
+  .al-drawer,
+  .al-result,
+  .al-dice > div {
+    animation: al-enter 0.22s ease-out;
+  }
+  @keyframes al-enter {
+    from {
+      opacity: 0.4;
+      transform: translateY(0.5rem);
+    }
+  }
+}
+@media print {
+  html:has(.al-folio .al-sheet),
+  body:has(.al-folio .al-sheet),
+  body:has(.al-folio .al-sheet) :has(.al-sheet) {
+    display: block !important;
+    height: auto !important;
+    max-height: none !important;
+    width: auto !important;
+    overflow: visible !important;
+    position: static !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: white !important;
+  }
+  body:has(.al-folio .al-sheet) :not(:has(.al-sheet), .al-sheet, .al-sheet *) {
+    display: none !important;
+  }
+  body .alder .al-sheet * {
+    color: black !important;
+    background: none !important;
+    font-size: 9pt;
+  }
+  body .alder .al-sheet {
+    display: block;
+  }
+  body .alder .al-sheet :is(article, section, header) {
+    break-inside: avoid;
+    border: 1px solid #bbb;
+    padding: 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+  body .alder .al-sheet :is(h2, h3) {
+    font-size: 14pt;
+  }
+  body .alder .al-sheet .al-skills {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+.al-sheet .al-rule details {
+  padding: 0.35rem 0;
+}
+.al-sheet .al-rule summary {
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+@media print {
+  .al-sheet details:not([open])::details-content {
+    display: block;
+    content-visibility: visible;
+  }
+  .al-sheet details {
+    break-inside: avoid;
+  }
+}

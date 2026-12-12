@@ -1,0 +1,29 @@
+# The Bell at Alder Crossing
+
+A first game for two or three friends and a DM. Allow about an hour. Everyone needs a game login and a way to talk. The group can play with the built-in sheets, rules, dice and map.
+
+## Five minutes before the ferry
+
+1. On **My Campaigns**, choose **Try a practice scene**. You can repeat this as often as you like. The sample choices and die never leave that browser.
+2. Choose **Start an adventure**. Pick a campaign name, two or three existing invitees, and how scores are generated for custom builds. Check people in party order. The first gets Bram the Fighter, then Pip the Rogue, then Nessa the Cleric. The creator runs the table. This creates a separate campaign and encounter. It sends no email.
+3. Players can go straight in with those heroes. **Play now** personalizes a ready-made sheet. **Build a hero** offers a guided alternative including a Wizard. Use unique names. Save each step or choose **Save private draft** before leaving. The draft stays private even from the DM. On a rolled table the server keeps the faces of every 4d6 roll, dropping exactly one lowest die. Switching paths preserves dice. The standard-array heroes remain available until you activate a rolled build.
+4. Review the sheet on Campaign Home. **Print / Save PDF** uses the browser’s print dialog. The DM can award levels up to 3. Each class has a fixed species, two backgrounds, two training or spell packages and a fixed subclass at level 3. Prepared lists are curated. The builder covers these choices only.
+5. The DM opens **Set up → Session guide → Sheets**. A hero marked ↑ has a newer campaign sheet. Import each change before entering combat. This restores full HP, clears temporary HP and resets counters. Existing effects and position stay. Fresh encounters start with the current campaign party. Duplicating an encounter retains its original token builds.
+6. In **Scenes**, read the table agreement and the keeper’s prompt. Use **Edit plan** to customize it. **Save plan & position** saves your place and found clues. **Reload saved** drops local changes. **Handouts** prepares images in the regular library. You can also make and send them during play. **Creatures** estimates XP from character levels and the reviewed monsters, including hidden ones. Enter missing XP for external creatures. This calculator uses revised rules.
+7. Return to the campaign and enter **Battle map**. Players use **Enter encounter**. Open the book in the top toolbar. Share the ferry scene with everyone. Use **Checks** to call for Athletics or Investigation. Leave the DC hidden or reveal it. The owner or DM can roll once or enter physical dice. The book retains the result. Use **Rulings** to save a private reminder or share a call with this campaign.
+8. Reveal the rats with their token controls when the group reaches the nest. Offer an exit. If the party fights, enter initiative through the roster and start combat as usual. Choose an attack on the token card. Allow reactions before rolling damage. The DM decides final damage. Award a safe crossing for a repaired signal or an inventive alternative. Ask everyone what they would like to explore next.
+
+## What the table decides
+
+The encounter sheet supplies common attacks, ability checks, saving throws, initiative modifiers, HP, armor, speeds and resource counters. The existing attack flow still supports manually maintained actions. The DM decides when to apply advantage, cover, a feature or a rider. Decide how to resolve healing, area saves, multiple targets, reactions and conditional damage at the table. Mark uses and corrections on **Sheets**. A rest restores eligible counters. Adjust HP, effects and other consequences separately. Current initiative is always edited from the roster.
+
+By design, resources belong to each encounter. The last 40 checks stay with it. The last 40 rulings follow the campaign. Only a DM sees the plan and private rulings. A private check is visible to the DM and controller. Public checks follow token visibility. Combat roll visibility follows the existing attack rules. Only the controller and DM receive complete active sheets. Ordinary chat and handout permissions apply to illustrated cards. Check the recipient every time, especially when reusing an attachment from the library.
+
+## Implementation and fallbacks
+
+- `shared/hero.ts`, `shared/field-guide.ts`, `shared/spell-guide.ts` and `shared/journal.ts` contain calculations, content, validation and projection rules. The Worker reloads the build before computing modifiers. The encounter token carries a frozen version of the build. The normal immutable attack snapshot preserves resolved actions.
+- The native path is opt-in through the starter campaign. Force of Nature and manually entered characters keep their existing character authority. No paid compendium, runtime AI provider, hosted rules service or external character account is required for Alder Crossing. The rules PDFs and search text are served by the game. The game still needs its own server to play together.
+- The local development command applies migrations 0053 and 0054. These add optional sheet, rules and journal data, snapshot and size guards, campaign rulings, one scene and six edition-specific creature entries. Use a separate local database to rehearse. Keep a pre-migration database and asset backup before a live release. Switching Git branches restores the source code only. It cannot undo data written to a migrated database.
+- Run `npm run verify` to check types, lint, build, coverage and browser workflows. Browser tests use isolated D1 and R2 state. The three-session test uses localhost identities. It creates a campaign, builds and imports a Wizard, prints a portable sheet, privately shares a clue, rolls a public check and verifies resource recovery.
+
+See [content sources and notices](ALDER-SOURCES.md).

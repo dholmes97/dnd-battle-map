@@ -11,9 +11,10 @@ test("full-scene maps are package-safe production assets", async () => {
   const mapMigrations = await Promise.all([
     readFile(new URL("../drizzle/0028_volatile_bruce_banner.sql", import.meta.url), "utf8"),
     readFile(new URL("../drizzle/0033_modern_maximus.sql", import.meta.url), "utf8"),
+    readFile(new URL("../drizzle/0053_rich_true_believers.sql", import.meta.url), "utf8"),
   ]);
   const mapImages = mapMigrations.flatMap(builtInMapImagesFromMigration);
-  assert.equal(mapImages.length, 18);
+  assert.equal(mapImages.length, 19);
   for (const mapImage of mapImages) {
     const map = createMapPackageForImage(mapImage);
     const parsed = parseMapPackage(JSON.parse(JSON.stringify(map)));

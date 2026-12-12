@@ -29,6 +29,7 @@ import type { EncounterSummary } from "@/app/encounter-summary";
 import { useCreatureCatalog } from "@/app/use-creature-catalog";
 import { useEncounterActions } from "@/app/use-encounter-actions";
 import { useMapAssets } from "@/app/use-map-assets";
+import { TableGuide } from "./table-guide";
 import { BattleMapCommandBar, type AnnotationMode } from "@/app/battle-map-command-bar";
 import { CombatActivityStack } from "@/app/combat-activity-stack";
 import { EncounterDialogs } from "@/app/encounter-dialogs";
@@ -220,7 +221,7 @@ export default function BattleMapPrototype() {
   const uiSettingsRef = useRef<HTMLDetailsElement>(null);
   const pingStartedAtRef = useRef<Map<string, number>>(new Map());
   const pingAudioContextRef = useRef<AudioContext | null>(null);
-  const creatureCatalog = useCreatureCatalog({ open: paletteOpen, role: participant?.role });
+  const creatureCatalog = useCreatureCatalog({ starter: state?.table?.starter, open: paletteOpen, role: participant?.role });
   const {
     creatures, families: creatureFamilies, query: creatureQuery, setQuery: setCreatureQuery,
     family: creatureFamily, setFamily: setCreatureFamily, cursor: creatureCursor,
@@ -476,6 +477,7 @@ export default function BattleMapPrototype() {
     try {
       const result = await api<CampaignAccessResponse>("/api/campaigns", { method: "POST", body: JSON.stringify(input) });
       acceptCampaignAccess(result);
+      if (result.createdId) { setSelectedCampaignId(result.createdId); setAppView("dashboard"); }
       setNotice(`${input.name} created.`);
       return true;
     } catch (caught) {
@@ -902,7 +904,7 @@ export default function BattleMapPrototype() {
   }
 
   if (appView === "dashboard" && selectedCampaign) {
-    return <CampaignHome
+    return <CampaignHome onAccess={acceptCampaignAccess}
       identity={signedInIdentity} campaign={selectedCampaign} invitedIdentities={invitedIdentities} loading={campaignsLoading}
       openingCode={openingCode} openingDestination={openingDestination} renamingCode={renamingScenarioCode} error={error} notice={notice} creating={creatingScenarioFromHome}
       campaignMutationPending={campaignMutationPending}
@@ -1012,7 +1014,7 @@ export default function BattleMapPrototype() {
       activeMapPackage={state.encounter.mapPackage}
       draftMapPackage={state.encounter.mapDraft}
       mapImages={state.mapImages}
-      sidebarDetails={<EncounterSetupDetails
+      sidebarDetails={<><TableGuide setup sync={encounterSync} state={state} upload={uploadHandout} /><EncounterSetupDetails
         participant={participant}
         encounterCode={state.encounter.code}
         dmBriefing={state.encounter.dmBriefing}
@@ -1025,7 +1027,7 @@ export default function BattleMapPrototype() {
         onUpload={(file, title, replaceId) => void uploadHandout(file, title, false, replaceId ?? null)}
         onPreview={(handout) => { setLightboxHandout({ id: handout.id, title: handout.title, width: handout.width, height: handout.height, updatedAt: handout.updatedAt, available: true }); setHandoutFitMode(true); }}
         onDelete={(handout) => void deleteHandout(handout)}
-      />}
+      /></>}
       onCommand={async (name, extra) => sendCommand<{ state: EncounterState }>(name, extra)}
       onClose={returnToCampaignHome}
     />
@@ -1058,7 +1060,7 @@ export default function BattleMapPrototype() {
   return (
     <main className={`app-shell${presenting ? " is-presenting" : ""}${sidebarOpen ? "" : " is-collapsed"}`}>
       {qaSessionInfo ? <div className="qa-session-banner" role="status"><strong>{qaSessionInfo.persona === "dm" ? "QA DM" : qaSessionInfo.persona === "player1" ? "QA Player 1" : "QA Player 2"}</strong><span>Isolated Interaction QA · authenticated as {qaSessionInfo.actor}</span><button onClick={returnToCampaignHome}>Exit QA</button></div> : null}
-      <BattleMapCommandBar
+      <BattleMapCommandBar guide={<TableGuide sync={encounterSync} state={state} upload={uploadHandout} />}
         beyond20={{ identityId: signedInIdentity?.id, participant, state, onSyncHp: tokenControls.syncBeyond20Hp, onLink: async (tokenId, characterId) => Boolean(await encounterSync.runOptimisticCommand(
           "link-beyond20", { tokenId, characterId },
           (current) => ({ ...current, tokens: current.tokens.map((token) => token.id === tokenId ? { ...token, beyond20CharacterId: characterId } : token) }),
@@ -1113,7 +1115,7 @@ export default function BattleMapPrototype() {
             {participant.role === "dm" && damageReview.pendingCount > 0 && damageReview.visibleProposals.length === 0 ? <button type="button" className="damage-review-launcher" onClick={damageReview.reopen}>Review pending damage <span>{damageReview.pendingCount}</span></button> : null}
             <div className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">{keyboardStatus}</div>
             {editingSharedFog ? <div className="fog-live-controls" role="group" aria-label="Shared fog corner controls"><span>Drag a corner handle to reshape the hidden area.</span><button type="button" onClick={addSharedFogPoint}>Add corner</button><button type="button" className="is-danger" disabled={selectedSharedFogVertex === null || (sharedFogPreview?.length ?? 0) <= 3} onClick={removeSharedFogPoint}>Remove selected</button><button type="button" onClick={finishSharedFogEditing}>Done</button></div> : null}
-            {paletteOpen ? <CreaturePalette
+            {paletteOpen ? <CreaturePalette edition={creatureCatalog.edition} onEdition={creatureCatalog.setEdition}
               participant={participant} tokens={state.tokens} playerCharacter={playerCharacter}
               creatures={creatures} families={creatureFamilies} query={creatureQuery} family={creatureFamily}
               cursor={creatureCursor} loading={creatureCatalogLoading} error={creatureCatalogError}

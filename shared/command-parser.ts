@@ -1,3 +1,4 @@
+import { parseJournalEvent } from "./journal.ts";
 import { isCreatureSize } from "./creature-library.ts";
 import { parseMapPackage } from "./map-package.ts";
 import { MAX_SPELL_CONE_RANGE_FEET, isSpellAreaSize, isSpellConeAngle, isSpellConeDirection, parseSpellCone, spellEffectById } from "./spell-effects.ts";
@@ -24,7 +25,7 @@ export type CommandParseResult =
   | { ok: false; error: "Unknown command." | "Invalid command payload." };
 
 const PARSED_COMMANDS = [
-  "send-chat-message", "delete-handout", "undo", "redo", "rename-scenario",
+  "journal", "send-chat-message", "delete-handout", "undo", "redo", "rename-scenario",
   "create-scenario", "set-initiative", "set-initiative-group", "end-turn",
   "advance-turn", "start-combat", "correct-turn", "save-map-draft",
   "discard-map-draft", "apply-map-draft", "configure-encounter",
@@ -65,6 +66,10 @@ export function parseCommandRequest(value: unknown): CommandParseResult {
 
 function parseKnownCommand(command: CommandName, body: Record<string, unknown>): CommandRequest | null {
   switch (command) {
+    case "journal": {
+      const event = parseJournalEvent(body.event);
+      return event ? { command, payload: { event } } : null;
+    }
     case "send-chat-message": {
       if (!optionalNullableString(body.recipientName) || !optionalString(body.message) ||
           !optionalNullableString(body.handoutId) || !optionalBoolean(body.showImmediately)) return null;

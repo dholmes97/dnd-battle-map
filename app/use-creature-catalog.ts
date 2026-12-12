@@ -11,7 +11,9 @@ type CreatureCatalogPage = {
   nextCursor: string | null;
 };
 
-export function useCreatureCatalog({ open, role }: { open: boolean; role: Role | undefined }) {
+export function useCreatureCatalog({ open, role, starter = false }: { starter?: boolean; open: boolean; role: Role | undefined }) {
+  const [pack, setPack] = useState<{ starter: boolean; value: string }>();
+  const edition = pack?.starter === starter ? pack.value : starter ? "5.2.1" : "";
   const [creatures, setCreatures] = useState<CreatureTemplate[]>([]);
   const [families, setFamilies] = useState<string[]>([]);
   const [query, setQuery] = useState("");
@@ -27,6 +29,7 @@ export function useCreatureCatalog({ open, role }: { open: boolean; role: Role |
     const timer = window.setTimeout(() => {
       setLoading(true); setError("");
       const params = new URLSearchParams({ limit: "24" });
+      if (edition) params.set("edition", edition);
       if (query.trim()) params.set("q", query.trim());
       if (family) params.set("family", family);
       void api<CreatureCatalogPage>(`/api/creatures?${params}`).then((catalog) => {
@@ -38,13 +41,14 @@ export function useCreatureCatalog({ open, role }: { open: boolean; role: Role |
       }).finally(() => { if (requestRef.current === requestId) setLoading(false); });
     }, 180);
     return () => { window.clearTimeout(timer); if (requestRef.current === requestId) requestRef.current += 1; };
-  }, [family, open, query, role]);
+  }, [edition, family, open, query, role]);
 
   const loadMore = async () => {
     if (!cursor || loading) return;
     const requestId = ++requestRef.current;
     setLoading(true); setError("");
     const params = new URLSearchParams({ limit: "24", cursor });
+    if (edition) params.set("edition", edition);
     if (query.trim()) params.set("q", query.trim());
     if (family) params.set("family", family);
     try {
@@ -57,5 +61,5 @@ export function useCreatureCatalog({ open, role }: { open: boolean; role: Role |
     } finally { if (requestRef.current === requestId) setLoading(false); }
   };
 
-  return { creatures, families, query, setQuery, family, setFamily, cursor, loading, error, loadMore };
+  return { edition, setEdition: (value: string) => { setFamily(""); setPack({ starter, value }); }, creatures, families, query, setQuery, family, setFamily, cursor, loading, error, loadMore };
 }

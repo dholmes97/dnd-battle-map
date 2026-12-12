@@ -13,6 +13,7 @@ import type { Beyond20Integration } from "@/app/use-beyond20-hp-sync";
 export type AnnotationMode = "move" | "ping" | "drawing" | "erase" | "spotlight" | "neon-spotlight";
 
 type CommandBarProps = {
+  guide?: React.ReactNode;
   beyond20?: Beyond20Integration;
   participant: ParticipantSession;
   state: EncounterState;
@@ -132,6 +133,7 @@ export function BattleMapCommandBar(props: CommandBarProps) {
     <div className="map-tool-group viewport-tools" role="group" aria-label="Map view"><button className={`icon-tool${props.viewport.fit ? " tool-active" : ""}`} aria-label="Fit whole map" data-tooltip="Fit whole map — 0" aria-pressed={props.viewport.fit} onClick={props.onFit}><Icon name="fit" /></button><button className="icon-tool" aria-label="Zoom out" data-tooltip="Zoom out — minus" onClick={() => props.onZoom(-0.5)}><Icon name="zoomOut" /></button><button className="zoom-value" aria-label={`Reset zoom to 100%, currently ${zoomPercentage}%`} data-tooltip="Reset zoom to 100%" onClick={props.onResetZoom}>{zoomPercentage}%</button><button className="icon-tool" aria-label="Zoom in" data-tooltip="Zoom in — plus" onClick={() => props.onZoom(0.5)}><Icon name="zoomIn" /></button></div>
     <div className={`connection-pill connection-${props.connection}`} data-tooltip={props.connectionTooltip} role="status" aria-live="polite"><span className="connection-dot" /><em>{props.connectionLabel}</em><span className="visually-hidden">{props.connectionTooltip}</span></div>
     <div className="map-tool-group" role="group" aria-label="Layout">
+      {props.guide}
       <Beyond20Diagnostics key={`${participant.id}:${state.encounter.code}`} integration={props.beyond20} />
       <button className="icon-tool" aria-label="Back to campaign home" data-tooltip="Campaign home" onClick={props.onOpenDashboard}><Icon name="home" /></button>
       <UiSettingsMenu menuRef={props.uiSettingsRef} participant={participant} state={state} gridOpacity={props.gridOpacity} showColoredTokenCenters={props.showColoredTokenCenters} showHealthRings={props.showHealthRings} onGridOpacityChange={props.onGridOpacityChange} onColoredTokenCentersChange={props.onColoredTokenCentersChange} onHealthRingsChange={props.onHealthRingsChange} onFogModeChange={props.onFogModeChange} onVisionDoorChange={props.onVisionDoorChange} onStrictMovementChange={props.onStrictMovementChange} />

@@ -165,8 +165,8 @@ test("numbered migrations build and seed a fresh database", async () => {
   assert.equal(await query(database, "SELECT COUNT(*) FROM pragma_table_info('tokens') WHERE name = 'armor_class';"), "1");
   assert.equal(await query(database, "SELECT COUNT(*) FROM pragma_table_info('tokens') WHERE name = 'altitude';"), "1");
   assert.equal(await query(database, "SELECT COUNT(*) FROM pragma_table_info('tokens') WHERE name IN ('fly_speed', 'swim_speed', 'climb_speed', 'burrow_speed');"), "4");
-  assert.equal(await query(database, "SELECT COUNT(*) FROM creature_catalog;"), "17");
-  assert.equal(await query(database, "SELECT COUNT(*) FROM creature_stat_blocks;"), "0");
+  assert.equal(await query(database, "SELECT COUNT(*) FROM creature_catalog;"), "23");
+  assert.equal(await query(database, "SELECT COUNT(*) FROM creature_stat_blocks;"), "6");
   assert.equal(await query(database, "SELECT COUNT(*) FROM scenario_provisioning_jobs;"), "0");
   assert.equal(await query(database, "SELECT COUNT(*) FROM scenario_provisioning_assets;"), "0");
   assert.equal(await query(database, "SELECT COUNT(*) FROM scenario_provisioning_mail_replies;"), "0");
@@ -180,7 +180,7 @@ test("numbered migrations build and seed a fresh database", async () => {
   assert.equal(await query(database, "SELECT COUNT(*) FROM app_maintenance WHERE id = 'state-integrity-v1';"), "1");
   assert.equal(await query(database, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('request_rate_limits', 'operation_leases', 'mutation_assertions', 'storage_write_intents', 'storage_cleanup_outbox');"), "5");
   assert.equal(await query(database, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'limit_%';"), "20");
-  assert.equal(await query(database, "SELECT COUNT(*) FROM map_images WHERE is_active = 1;"), "18");
+  assert.equal(await query(database, "SELECT COUNT(*) FROM map_images WHERE is_active = 1;"), "19");
   assert.equal(await query(database, "SELECT active_map_image_id FROM encounters WHERE code = 'EMBER-KEEP';"), "grandfather-tree-roots-v1");
   assert.equal(await query(database, "SELECT json_extract(active_map_setup_json, '$.format') FROM encounters WHERE code = 'EMBER-KEEP';"), "dnd-map-setup");
   assert.equal(await query(database, "SELECT json_extract(draft_map_setup_json, '$.format') FROM encounters WHERE code = 'EMBER-KEEP';"), "dnd-map-setup");
@@ -248,7 +248,7 @@ test("numbered migrations build and seed a fresh database", async () => {
   `), /resource_limit:annotations/);
   await sqlite(database, `
     WITH RECURSIVE sequence(value) AS (
-      SELECT 18 UNION ALL SELECT value + 1 FROM sequence WHERE value < 2000
+      SELECT 24 UNION ALL SELECT value + 1 FROM sequence WHERE value < 2000
     )
     INSERT INTO creature_catalog
       (id, name, family, creature_type, size, default_hp, armor_class, default_speed,
@@ -270,11 +270,11 @@ test("numbered migrations build and seed a fresh database", async () => {
     INSERT INTO creature_catalog
       (id, name, family, creature_type, size, default_hp, armor_class, default_speed,
        walk_speed, source_asset, token_asset, thumbnail_asset, sort_order, is_active, created_at, updated_at)
-    VALUES ('guardrail-creature-18', 'Updated at capacity', 'test', 'beast', 'medium', 10, 10,
+    VALUES ('guardrail-creature-24', 'Updated at capacity', 'test', 'beast', 'medium', 10, 10,
             30, 30, 'source-18', 'token-18', 'thumbnail-18', 18, 1, 18, 2002)
     ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at;
   `);
-  assert.equal(await query(database, "SELECT name FROM creature_catalog WHERE id = 'guardrail-creature-18';"), "Updated at capacity");
+  assert.equal(await query(database, "SELECT name FROM creature_catalog WHERE id = 'guardrail-creature-24';"), "Updated at capacity");
 });
 
 test("bootstrap migration preserves customized existing records", async () => {
@@ -364,7 +364,7 @@ test("bootstrap migration preserves customized existing records", async () => {
   );
   assert.equal(await query(database, "SELECT COUNT(*) FROM encounters;"), "4");
   assert.equal(await query(database, "SELECT COUNT(*) FROM tokens;"), "11");
-  assert.equal(await query(database, "SELECT COUNT(*) FROM creature_catalog;"), "17");
+  assert.equal(await query(database, "SELECT COUNT(*) FROM creature_catalog;"), "23");
   assert.equal(await query(database, "SELECT armor_class FROM tokens WHERE id = 'custom-token';"), "21");
   assert.equal(await query(database, "SELECT spell_cone_json IS NULL FROM tokens WHERE id = 'custom-token';"), "1");
   assert.equal(await query(database, "SELECT dm_briefing FROM encounters WHERE id = 'custom-encounter';"), "");

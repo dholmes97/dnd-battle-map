@@ -8,18 +8,18 @@ function fixedName(value: unknown, names: readonly string[]): string | null {
   return names.find((name) => name.toLocaleLowerCase() === normalized) ?? null;
 }
 
-export function resolveChatRecipient({ senderName, senderRole, requestedRecipientName }: { senderName: string; senderRole: Role; requestedRecipientName: unknown }): { allowed: true; recipientName: string | null } | { allowed: false; error: string } {
+export function resolveChatRecipient({ senderName, senderRole, requestedRecipientName }: { senderName: string; senderRole: Role; requestedRecipientName: unknown }, table: { dm: string; players: readonly string[] } = { dm: CHAT_DM_NAME, players: CHAT_PLAYER_NAMES }): { allowed: true; recipientName: string | null } | { allowed: false; error: string } {
   if (requestedRecipientName === null || requestedRecipientName === undefined || requestedRecipientName === "" || requestedRecipientName === "everyone") {
     return { allowed: true, recipientName: null };
   }
   if (senderRole === "dm") {
-    const recipientName = fixedName(requestedRecipientName, CHAT_PLAYER_NAMES);
+    const recipientName = fixedName(requestedRecipientName, table.players);
     return recipientName
       ? { allowed: true, recipientName }
       : { allowed: false, error: "The DM can privately message a player." };
   }
-  const dmName = fixedName(requestedRecipientName, [CHAT_DM_NAME]);
-  if (dmName && fixedName(senderName, CHAT_PLAYER_NAMES)) {
+  const dmName = fixedName(requestedRecipientName, [table.dm]);
+  if (dmName && fixedName(senderName, table.players)) {
     return { allowed: true, recipientName: dmName };
   }
   return { allowed: false, error: "Players can privately message the DM." };
@@ -34,10 +34,7 @@ export function chatMessageVisibleToViewer(message: Pick<SharedChatMessage, "sen
 
 export function chatChannelKeyForMessage(message: Pick<SharedChatMessage, "senderName" | "recipientName">, viewer: { name: string; role: Role }): string {
   if (message.recipientName === null) return "everyone";
-  if (viewer.role === "dm") {
-    return message.senderName === CHAT_DM_NAME ? message.recipientName : message.senderName;
-  }
-  return CHAT_DM_NAME;
+  return message.senderName === viewer.name ? message.recipientName : message.senderName;
 }
 
 export function shouldShowHandoutImmediately(message: SharedChatMessage, viewer: { name: string; role: Role } | null): boolean {

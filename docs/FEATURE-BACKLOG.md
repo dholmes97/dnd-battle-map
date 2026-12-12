@@ -67,7 +67,9 @@ rules. Remove an item when it ships; Git history is the archive.
 
 ## Product boundaries
 
-- D&D Beyond remains the home for complete character sheets, classes, spell
+- [Alder Crossing](ALDER-CROSSING.md) uses native level 1–3 sheets, frozen
+  encounter builds and local SRD references in opt-in beginner campaigns.
+- For existing external characters, D&D Beyond remains the home for complete character sheets, classes, spell
   slots, rules content, and the source values used to maintain characters.
 - The battle map may store compact final-value combat action profiles and
   provide shared server-authoritative attack rolls with DM damage adjudication;

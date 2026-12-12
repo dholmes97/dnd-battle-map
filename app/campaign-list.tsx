@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { AlderLaunch } from "./alder-launch";
 import { Beyond20Download } from "@/app/beyond20-download";
 import type { CampaignAccessSummary, HumanIdentity } from "@/shared/campaigns";
 
@@ -47,7 +48,7 @@ export function CampaignList({ identity, campaigns, invitedIdentities, loading, 
   error: string;
   notice: string;
   onEnterCampaign: (campaignId: string) => void;
-  onCreateCampaign: (input: { name: string; players: CampaignPlayerInput[] }) => Promise<boolean>;
+  onCreateCampaign: (input: { name: string; starter?: "array" | "roll"; players: CampaignPlayerInput[] }) => Promise<boolean>;
   onLaunchQa: (persona: QaPersona) => void;
   onResetQa: () => void;
   onSignOut: () => void;
@@ -96,6 +97,7 @@ export function CampaignList({ identity, campaigns, invitedIdentities, loading, 
           <div><h3>{campaign.name}</h3><p>{membershipLabel(campaign)}</p></div>
           <div className="scenario-card-actions"><button type="button" onClick={() => onEnterCampaign(campaign.id)}>Open campaign<span aria-hidden="true">→</span></button></div>
         </article>)}</div>}
+      {!loading && <AlderLaunch candidates={candidates} create={identity.canCreateCampaigns ? onCreateCampaign : undefined} pending={mutationPending} error={error} />}
       </section>
       {identity.canUseQaSessions ? <QaSessionLauncher qaPending={qaPending} onLaunchQa={onLaunchQa} onResetQa={onResetQa} /> : null}
       <Beyond20Download />

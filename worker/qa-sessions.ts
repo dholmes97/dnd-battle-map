@@ -114,6 +114,7 @@ export async function resetQaFixture(request: Request, env: Env, identity: Authe
   if (!identity.canUseQaSessions) return json({ error: "QA fixture reset is not available to this account." }, { status: 403 });
   const now = Date.now();
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM campaign_rulings WHERE campaign_id=(SELECT campaign_id FROM encounters WHERE id=?)").bind(QA_ENCOUNTER_ID),
     env.DB.prepare("DELETE FROM damage_proposals WHERE encounter_id = ?").bind(QA_ENCOUNTER_ID),
     env.DB.prepare("DELETE FROM combat_rolls WHERE encounter_id = ?").bind(QA_ENCOUNTER_ID),
     env.DB.prepare("DELETE FROM actions WHERE encounter_id = ?").bind(QA_ENCOUNTER_ID),
@@ -201,7 +202,7 @@ export async function resetQaFixture(request: Request, env: Env, identity: Authe
        updated_at = ? WHERE encounter_id = ?`,
     ).bind(now, QA_ENCOUNTER_ID),
     env.DB.prepare(
-      `UPDATE encounters SET status = 'active', current_round = 1, active_initiative_order = 0,
+      `UPDATE encounters SET journal_json=NULL,status = 'active', current_round = 1, active_initiative_order = 0,
        active_map_image_id = ?, active_map_setup_json = ?, draft_map_image_id = ?, draft_map_setup_json = ?,
        draft_updated_at = ?, grid_width = 16, grid_height = 12, map_asset = '', map_package_json = NULL,
        version = version + 1, updated_at = ? WHERE id = ?`,

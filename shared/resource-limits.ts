@@ -56,3 +56,6 @@ export const RATE_LIMIT_POLICIES = Object.freeze({
   catalogActionImport: { limit: 30, windowMs: 60_000 },
   catalogDisplayImport: { limit: 60, windowMs: 60_000 },
 });
+
+export const MAX_LOG_ENTRIES = 40;
+export const MAX_JOURNAL_BYTES = 131072;

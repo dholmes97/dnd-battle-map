@@ -19,6 +19,9 @@ export type SharedEffect = {
 };
 
 export type SharedToken = MapPoint & {
+  hero?: import("./hero").Hero;
+  catalogCreatureId?: string;
+  newerSheet?: boolean;
   id: string;
   name: string;
   artAsset: string | null;
@@ -107,6 +110,8 @@ export type FogVisibility = {
 };
 
 export type EncounterState = {
+  table?: { dm: string; players: string[]; release: import("./field-guide").Release; starter: boolean };
+  journal?: import("./journal").Journal;
   encounter: {
     code: string;
     name: string;
@@ -183,7 +188,7 @@ export type SharedDamageProposal = {
 export type ParticipantSession = { id: string; name: string; role: Role; sessionSecret: string };
 
 export const COMMAND_NAMES = [
-  "send-chat-message", "delete-handout", "undo", "redo", "rename-scenario",
+  "journal", "send-chat-message", "delete-handout", "undo", "redo", "rename-scenario",
   "create-scenario", "set-initiative", "set-initiative-group", "end-turn",
   "advance-turn", "start-combat", "correct-turn", "save-map-draft",
   "discard-map-draft", "apply-map-draft", "configure-encounter",
@@ -198,6 +203,7 @@ export const COMMAND_NAMES = [
 export type CommandName = typeof COMMAND_NAMES[number];
 type EmptyCommandPayload = Record<string, never>;
 export type CommandPayloadMap = {
+  journal: { event: import("./journal").JournalEvent };
   "send-chat-message": {
     recipientName?: string | null;
     message?: string;

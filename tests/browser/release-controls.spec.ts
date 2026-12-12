@@ -1,3 +1,4 @@
+import { selectTestIdentity } from "./local-session";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { spellAreaResizeOffset } from "../../shared/spell-effects";
@@ -50,12 +51,8 @@ async function openHydratedApplication(page: Page) {
 }
 
 async function openCampaignAs(page: Page, person: "Dan" | "Kevin") {
-  const campaigns = page.waitForResponse((response) =>
-    response.url().endsWith("/api/campaigns") && response.request().method() === "GET");
-  await page.getByRole("button", { name: new RegExp(`${person}.*Test as this person`) }).click();
-  await campaigns;
-  await expect(page.getByRole("heading", { name: "Campaigns" })).toBeVisible();
-  await page.getByRole("button", { name: /Open campaign/ }).click();
+  await selectTestIdentity(page, person);
+  await page.locator(".campaign-card").filter({ hasText: "Force of Nature" }).getByRole("button", { name: /Open campaign/ }).click();
   await expect(page.getByRole("heading", { name: "Force of Nature" })).toBeVisible();
 }
 
@@ -120,11 +117,11 @@ test("development identity login is keyboard-accessible and production-branded",
   await expect(dan).toBeFocused();
   await expectNoSeriousAccessibilityViolations(page);
 
-  await page.keyboard.press("Enter");
+  await selectTestIdentity(page, "Dan", true);
   await expect(page.getByRole("heading", { name: "Welcome back, Dan." })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Campaigns" })).toBeVisible();
   await expect(page.getByText("Dar'eleth · Paladin")).toBeVisible();
-  await page.getByRole("button", { name: /Open campaign/ }).click();
+  await page.locator(".campaign-card").filter({ hasText: "Force of Nature" }).getByRole("button", { name: /Open campaign/ }).click();
   await expect(page.getByRole("heading", { name: "Encounters" })).toBeVisible();
   await expectNoSeriousAccessibilityViolations(page);
 });
@@ -185,8 +182,8 @@ test("campaign home refreshes encounter status after returning from the battle m
     response.url().endsWith("/api/campaigns") && response.request().method() === "GET");
   await page.getByRole("button", { name: "Back to campaign home" }).click();
   const response = await refreshedCampaigns;
-  const campaignAccess = await response.json() as { items: Array<{ encounters: Array<{ code: string; name: string; status: "setup" | "active" | "paused" }> }> };
-  const refreshedEncounter = campaignAccess.items[0]?.encounters[0];
+  const campaignAccess = await response.json() as { items: Array<{ id: string; encounters: Array<{ code: string; name: string; status: "setup" | "active" | "paused" }> }> };
+  const refreshedEncounter = campaignAccess.items.find(item => item.id === "campaign-force-of-nature")?.encounters[0];
   expect(refreshedEncounter).toBeTruthy();
 
   const statusLabel = refreshedEncounter!.status === "active"
@@ -472,7 +469,7 @@ test("DM email delegation persists and can be revoked", async ({ page }) => {
   await expect(permission).toBeEnabled();
   await expect(permission).not.toBeChecked();
   await page.reload();
-  await page.getByRole("button", { name: /Open campaign/ }).click();
+  await page.locator(".campaign-card").filter({ hasText: "Force of Nature" }).getByRole("button", { name: /Open campaign/ }).click();
   await page.getByRole("button", { name: "Manage campaign" }).click();
   await expect(permission).not.toBeChecked();
   await permission.check();

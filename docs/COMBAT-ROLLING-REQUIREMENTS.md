@@ -9,7 +9,11 @@ every campaign, while the isolated Interaction QA campaign remains available
 to authorized identities for deployed multi-client interaction testing.
 
 These requirements refine the broad product boundaries in
-`docs/FEATURE-BACKLOG.md`. D&D Beyond remains the authority for complete
+`docs/FEATURE-BACKLOG.md`. The external character workflow below continues for
+Force of Nature. [Alder Crossing](ALDER-CROSSING.md) adds a separate native
+character workflow. Its server derives roll profiles from a frozen sheet and
+passes them through the same attack, reaction, damage and ruling stages.
+For external characters, D&D Beyond remains the authority for complete
 character sheets and rules content. The battle map may retain a deliberately
 small set of final, roll-ready action values so attacks can resolve against live
 encounter tokens without becoming a second character-sheet or rules engine.
@@ -706,7 +710,7 @@ Roll history is public to every participant in the encounter. Private target
 stats and adjudication details remain server-filtered. Diagnostic logs remain
 privacy-safe and must not emit complete private combat records.
 
-## Character-sheet authority and maintenance
+## External character-sheet authority and maintenance
 
 D&D Beyond remains the source the group consults for complete character data,
 features, spells, equipment, and rule explanations. The battle map's action

@@ -1,0 +1,45 @@
+export const credits = {
+  "5.2.1":
+    "This work includes material from the System Reference Document 5.2.1 (“SRD 5.2.1”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.",
+  "5.1":
+    "This work includes material taken from the System Reference Document 5.1 (“SRD 5.1”) by Wizards of the Coast LLC and available at https://dnd.wizards.com/resources/systems-reference-document. The SRD 5.1 is licensed under the Creative Commons Attribution 4.0 International License available at https://creativecommons.org/licenses/by/4.0/legalcode.",
+};
+export const adaptations =
+  "Rules summarized, indexed and adapted for play. Adventure and illustrations created for this table.";
+export const spellPages: Record<string, number> = {
+  Bless: 113,
+  "Cure Wounds": 121,
+  "Guiding Bolt": 138,
+  "Shield of Faith": 162,
+  Command: 116,
+  "Hold Person": 141,
+  Silence: 162,
+  "Spiritual Weapon": 165,
+  Aid: 107,
+  "Lesser Restoration": 144,
+  Guidance: 138,
+  "Sacred Flame": 159,
+  Thaumaturgy: 169,
+  Light: 144,
+  "Spare the Dying": 163,
+  Sanctuary: 159,
+  "Healing Word": 139,
+  Mending: 148,
+  Shield: 161,
+  "Mage Armor": 145,
+  "Magic Missile": 146,
+  Thunderwave: 169,
+  "Detect Magic": 123,
+  Sleep: 163,
+  "Fog Cloud": 133,
+  Grease: 137,
+  "Misty Step": 150,
+  Invisibility: 143,
+  "Scorching Ray": 159,
+  Shatter: 161,
+  "Fire Bolt": 132,
+  "Mage Hand": 145,
+  "Minor Illusion": 149,
+  Prestidigitation: 154,
+  "Feather Fall": 130,
+};

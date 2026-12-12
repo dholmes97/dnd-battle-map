@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { preset } from "@/shared/hero";
 import { CampaignHome } from "@/app/campaign-home";
 import type { JoinIdentity } from "@/app/join-screen";
 import type { CampaignAccessSummary } from "@/shared/campaigns";
@@ -29,6 +30,16 @@ function home(identity: JoinIdentity, overrides: Partial<Parameters<typeof Campa
 }
 
 describe("CampaignHome", () => {
+  it("distinguishes native attacks from optional manual actions", async () => {
+    const hero = preset("Fighter");
+    home(player, {campaign: {...campaign("player"), scoreMethod: "roll",
+      characters: [{ id:"f", name:hero.name, className:hero.career, artAsset:null, hero }]}});
+    expect(screen.getByText("3 from hero sheets · 0 manually configured")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", {name:"Manage actions"}));
+    expect(screen.getByText(/Greatsword, Javelin, Flail/)).toBeTruthy();
+    expect(screen.queryByText(/D&D Beyond remains/)).toBeNull();
+  });
+
   it("gives a player a personal landing page with encounter entry and no creation controls", async () => {
     const props = home(player);
     expect(screen.getByRole("heading", { name: "Force of Nature" })).toBeTruthy();
