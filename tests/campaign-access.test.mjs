@@ -301,3 +301,82 @@ test("Alder Crossing runs privately for a different DM, freezes heroes and separ
     assert.ok(placed.state.combatActions.find(a=>a.applicableTokenIds.includes(wolfId)&&a.name==="Bite"));
   });
 });
+
+test("only the DM can trash the confirmed copy, restore it within 30 days and retire its old sessions", async () => {
+  await withWorker(async (worker, db) => {
+    const dm = await login(worker, db, "identity-dan");
+    const player = await login(worker, db, "identity-barry");
+    async function call(cookie, path, method = "GET", data, status = 200, headers = {}) {
+      const response = await worker.fetch(request(path, {
+        headers: { cookie, "content-type": "application/json", ...headers },
+        method, body: JSON.stringify(data),
+      }), { DB: db }, context());
+      const result = await response.json();
+      assert.equal(response.status, status, JSON.stringify(result).slice(0, 200));
+      return result;
+    }
+    const create = async () => {
+      const result = await call(dm, "/api/campaigns", "POST", {
+        name: "The Red River", starter: "roll",
+        players: ["barry", "kevin"].map(p => ({ identityId: "identity-" + p, character: null })),
+      }, 201);
+      return result.items.find(c => c.id === result.createdId);
+    };
+    const original = await create();
+    const copy = await create();
+    const path = "/api/campaigns/" + copy.id;
+    const base = "/api/encounters/" + copy.encounters[0].code;
+    const join = () => call(player, base + "/join", "POST", { campaignId: copy.id });
+    const session = await join();
+    const confirmation = { name: copy.name, confirmSlug: copy.slug };
+    await call(player, path, "DELETE", confirmation, 403);
+    await call(dm, path, "DELETE", {}, 400);
+    await call(dm, path, "DELETE", { ...confirmation, confirmSlug: original.slug }, 409);
+    const deleted = await call(dm, path, "DELETE", confirmation);
+    assert.ok(deleted.items.some(c => c.id === original.id));
+    assert.ok(!deleted.items.some(c => c.id === copy.id));
+    const [entry] = deleted.trash;
+    assert.equal(entry.id, copy.id);
+    assert.equal(entry.encounterCount, 1);
+    assert.equal(entry.expiresAt - entry.deletedAt, 30 * 86400000);
+    const listing = await call(player, "/api/campaigns");
+    assert.ok(!listing.items.some(c => c.id === copy.id));
+    assert.deepEqual(listing.trash, []);
+    assert.ok(!(await call(player, "/api/encounters")).items.some(e => e.code === copy.encounters[0].code));
+    await call(player, base + "/join", "POST", { campaignId: copy.id }, 404);
+    await call(dm, path, "PATCH", { name: "Renamed" }, 404);
+    await call(dm, path + "/encounters", "POST", { name: "Ghost" }, 404);
+    const sessionBody = { participantId: session.participantId, sessionSecret: session.sessionSecret };
+    await call(player, base + "/command", "POST", { ...sessionBody, command: "undo", payload: {} }, 404);
+    const restore = { deletedAt: entry.deletedAt };
+    await call(player, path + "/restore", "POST", restore, 403);
+    await call(dm, path + "/restore", "POST", { deletedAt: entry.deletedAt - 1 }, 409);
+    const restored = await call(dm, path + "/restore", "POST", restore);
+    assert.deepEqual(restored.trash, []);
+    assert.deepEqual(restored.items.find(c => c.id === copy.id).encounters, copy.encounters);
+    await call(player, base + "/command", "POST", { ...sessionBody, command: "undo", payload: {} }, 401);
+    const rejoined = await join();
+    assert.deepEqual(rejoined.state.tokens.map(t => t.id), session.state.tokens.map(t => t.id));
+
+    const { purgeExpiredCampaign } = await import("../worker/adapters/d1-campaign-trash.ts");
+    const { reconcileStorageLifecycle } = await import("../worker/adapters/d1-storage-lifecycle.ts");
+    const encounter = await db.prepare("SELECT id FROM encounters WHERE campaign_id = ?").bind(copy.id).first();
+    await db.prepare(`INSERT INTO handouts (id, encounter_id, title, display_key, thumbnail_key, mime_type,
+      width, height, display_bytes, thumbnail_bytes, created_by, created_at, updated_at)
+      VALUES ('test-proof', ?, 'Evidence', 'display-proof', 'thumb-proof', 'image/webp', 20, 20, 100, 100, 'DM', 1, 1)`)
+      .bind(encounter.id).run();
+    const [again] = (await call(dm, path, "DELETE", confirmation)).trash;
+    const present = () => db.prepare("SELECT id FROM campaigns WHERE id = ?").bind(copy.id).first();
+    await purgeExpiredCampaign(db, again.expiresAt - 1);
+    assert.ok(await present());
+    await db.prepare("UPDATE campaigns SET deleted_at = 1 WHERE id = ?").bind(copy.id).run();
+    await call(dm, path + "/restore", "POST", { deletedAt: 1 }, 409);
+    await purgeExpiredCampaign(db, Date.now());
+    assert.equal(await present(), null);
+    assert.ok(await db.prepare("SELECT id FROM campaigns WHERE id = ?").bind(original.id).first());
+    assert.equal(await db.prepare("SELECT id FROM handouts WHERE id='test-proof'").first(), null);
+    const removed = [];
+    await reconcileStorageLifecycle(db, { delete: async key => removed.push(key) });
+    assert.deepEqual(removed.sort(), ["display-proof", "thumb-proof"]);
+  });
+});

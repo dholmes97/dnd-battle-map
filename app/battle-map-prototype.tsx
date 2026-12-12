@@ -47,6 +47,7 @@ import {
   type CreatureTemplate,
 } from "@/shared/creature-library";
 import { TRUSTED_IDENTITIES, type CampaignAccessResponse, type CampaignAccessSummary } from "@/shared/campaigns";
+import { useCampaignAccess } from "./use-campaign-access";
 import type {
   EncounterState,
   MapPoint,
@@ -88,10 +89,6 @@ function playPingSound(context: AudioContext) {
 }
 
 export default function BattleMapPrototype() {
-  const [campaigns, setCampaigns] = useState<CampaignAccessSummary[]>([]);
-  const [invitedIdentities, setInvitedIdentities] = useState<JoinIdentity[]>([]);
-  const [campaignsLoading, setCampaignsLoading] = useState(false);
-  const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
   const [signedInIdentity, setSignedInIdentity] = useState<JoinIdentity | null>(null);
   const [appView, setAppView] = useState<"login" | "campaigns" | "dashboard" | "map">("login");
   const [authLoading, setAuthLoading] = useState(true);
@@ -103,13 +100,28 @@ export default function BattleMapPrototype() {
   const [openingDestination, setOpeningDestination] = useState<"map" | "setup" | null>(null);
   const [creatingScenarioFromHome, setCreatingScenarioFromHome] = useState(false);
   const [renamingScenarioCode, setRenamingScenarioCode] = useState<string | null>(null);
-  const [campaignMutationPending, setCampaignMutationPending] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [workshopOpen, setWorkshopOpen] = useState(false);
+  const {
+    campaigns, setCampaigns, selectedCampaign, setSelectedCampaignId, invitedIdentities,
+    campaignsLoading, campaignMutationPending, setCampaignMutationPending,
+    loadCampaigns, clearCampaigns, acceptCampaignAccess, updateCampaignEncounter,
+    createCampaign, renameCampaign, addCampaignPlayer, saveCharacterCombatAction,
+    deleteCharacterCombatAction, trash, changeCampaignTrash,
+  } = useCampaignAccess({ setSignedInIdentity, setAppView, setError, setNotice });
   const encounterSync = useEncounterSync({
     setError,
     setNotice,
-    onSessionInvalid: () => {
+    onSessionInvalid: (unavailable) => {
+      if (unavailable && signedInIdentity && !qaSessionInfo) {
+        setSelectedCampaignId(null);
+        setWorkshopOpen(false);
+        setAppView("campaigns");
+        void loadCampaigns();
+        setNotice("The encounter is no longer available. Check with your campaign DM.");
+        return;
+      }
       const wasQaSession = Boolean(qaSessionInfo);
       setQaSessionInfo(null);
       setAppView(wasQaSession ? "campaigns" : "dashboard");
@@ -161,7 +173,6 @@ export default function BattleMapPrototype() {
   const [annotationMode, setAnnotationMode] = useState<AnnotationMode>("move");
   const [busy, setBusy] = useState(false);
   const history = useHistoryShortcuts({ sync: encounterSync, busy, setNotice });
-  const [workshopOpen, setWorkshopOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
   const [clearAnnotationsConfirmOpen, setClearAnnotationsConfirmOpen] = useState(false);
@@ -289,24 +300,6 @@ export default function BattleMapPrototype() {
     if (pingAudioContextRef.current.state === "suspended") void pingAudioContextRef.current.resume().catch(() => undefined);
   };
 
-  const loadCampaigns = async (identity: JoinIdentity, { preserveCurrent = false } = {}) => {
-    if (!preserveCurrent) setCampaignsLoading(true);
-    setError("");
-    try {
-      const result = await api<CampaignAccessResponse>("/api/campaigns");
-      setSignedInIdentity(result.identity);
-      setInvitedIdentities(result.invitedIdentities);
-      setCampaigns(result.items);
-    } catch (caught) {
-      if (!preserveCurrent) setCampaigns([]);
-      setError(caught instanceof Error ? caught.message : preserveCurrent
-        ? "Your campaign status could not be refreshed. Please try again."
-        : "Your campaigns could not be loaded. Please try again.");
-    } finally {
-      if (!preserveCurrent) setCampaignsLoading(false);
-    }
-  };
-
   useEffect(() => {
     let active = true;
     const restoreSession = async () => {
@@ -324,7 +317,7 @@ export default function BattleMapPrototype() {
         if (response.ok && result.authenticated && result.identity) {
           setSignedInIdentity(result.identity);
           setAppView("campaigns");
-          await loadCampaigns(result.identity);
+          await loadCampaigns();
         } else {
           const authError = new URLSearchParams(window.location.search).get("authError");
           const messages: Record<string, string> = {
@@ -346,16 +339,7 @@ export default function BattleMapPrototype() {
     };
     void restoreSession();
     return () => { active = false; };
-  }, []);
-
-  const selectedCampaign = campaigns.find((campaign) => campaign.id === selectedCampaignId) ?? null;
-
-  const updateCampaignEncounter = (scenario: EncounterSummary) => {
-    if (!selectedCampaignId) return;
-    setCampaigns((current) => current.map((campaign) => campaign.id === selectedCampaignId
-      ? { ...campaign, encounters: [scenario, ...campaign.encounters.filter((encounter) => encounter.code !== scenario.code)] }
-      : campaign));
-  };
+  }, [loadCampaigns]);
 
   const join = async (identity: JoinIdentity, campaign: CampaignAccessSummary, code: string, destination: "map" | "setup" = "map") => {
     const controller = new AbortController();
@@ -463,82 +447,6 @@ export default function BattleMapPrototype() {
       setError(caught instanceof Error ? caught.message : "The encounter name could not be saved.");
       return false;
     } finally { setRenamingScenarioCode(null); }
-  };
-
-  const acceptCampaignAccess = (result: CampaignAccessResponse) => {
-    setSignedInIdentity(result.identity);
-    setInvitedIdentities(result.invitedIdentities);
-    setCampaigns(result.items);
-  };
-
-  const createCampaign = async (input: { name: string; players: Array<{ identityId: string; character: { name: string; className: string; maxHp: number; armorClass: number; speed: number } | null }> }) => {
-    if (campaignMutationPending) return false;
-    setCampaignMutationPending(true); setError("");
-    try {
-      const result = await api<CampaignAccessResponse>("/api/campaigns", { method: "POST", body: JSON.stringify(input) });
-      acceptCampaignAccess(result);
-      if (result.createdId) { setSelectedCampaignId(result.createdId); setAppView("dashboard"); }
-      setNotice(`${input.name} created.`);
-      return true;
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The campaign could not be created.");
-      return false;
-    } finally { setCampaignMutationPending(false); }
-  };
-
-  const renameCampaign = async (name: string) => {
-    if (!selectedCampaign || campaignMutationPending) return false;
-    setCampaignMutationPending(true); setError("");
-    try {
-      const result = await api<CampaignAccessResponse>(`/api/campaigns/${encodeURIComponent(selectedCampaign.id)}`, { method: "PATCH", body: JSON.stringify({ name }) });
-      acceptCampaignAccess(result);
-      setNotice(`${name} saved.`);
-      return true;
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The campaign name could not be saved.");
-      return false;
-    } finally { setCampaignMutationPending(false); }
-  };
-
-  const addCampaignPlayer = async (input: { identityId: string; character: { name: string; className: string; maxHp: number; armorClass: number; speed: number } | null }) => {
-    if (!selectedCampaign || campaignMutationPending) return false;
-    setCampaignMutationPending(true); setError("");
-    try {
-      const result = await api<CampaignAccessResponse>(`/api/campaigns/${encodeURIComponent(selectedCampaign.id)}/members`, { method: "POST", body: JSON.stringify(input) });
-      acceptCampaignAccess(result);
-      const added = invitedIdentities.find((candidate) => candidate.id === input.identityId)?.displayName ?? "Player";
-      setNotice(`${added} added to ${selectedCampaign.name}.`);
-      return true;
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The player could not be added.");
-      return false;
-    } finally { setCampaignMutationPending(false); }
-  };
-
-  const saveCharacterCombatAction = async (input: { characterId: string; actionId?: string; values: import("@/shared/combat-rolling").CombatActionValues }) => {
-    if (!selectedCampaign || campaignMutationPending) return false;
-    setCampaignMutationPending(true); setError("");
-    try {
-      const result = await api<CampaignAccessResponse>(`/api/campaigns/${encodeURIComponent(selectedCampaign.id)}/actions`, {
-        method: "POST", body: JSON.stringify(input),
-      });
-      acceptCampaignAccess(result); setNotice(`${input.values.name} saved.`); return true;
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The combat action could not be saved."); return false;
-    } finally { setCampaignMutationPending(false); }
-  };
-
-  const deleteCharacterCombatAction = async (actionId: string) => {
-    if (!selectedCampaign || campaignMutationPending) return false;
-    setCampaignMutationPending(true); setError("");
-    try {
-      const result = await api<CampaignAccessResponse>(`/api/campaigns/${encodeURIComponent(selectedCampaign.id)}/actions`, {
-        method: "DELETE", body: JSON.stringify({ actionId }),
-      });
-      acceptCampaignAccess(result); setNotice("Combat action removed."); return true;
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The combat action could not be removed."); return false;
-    } finally { setCampaignMutationPending(false); }
   };
 
   useEffect(() => {
@@ -875,8 +783,8 @@ export default function BattleMapPrototype() {
         setError(""); setAuthLoading(true);
         try {
           const result = await api<{ authenticated: true; identity: JoinIdentity }>("/api/auth/dev-login", { method: "POST", body: JSON.stringify({ identityId: identity.id }) });
-          setSignedInIdentity(result.identity); setSelectedCampaignId(null); setCampaigns([]); setAppView("campaigns");
-          await loadCampaigns(result.identity);
+          setSignedInIdentity(result.identity); clearCampaigns(); setAppView("campaigns");
+          await loadCampaigns();
         } catch (caught) {
           setError(caught instanceof Error ? caught.message : "Development sign-in failed.");
         } finally { setAuthLoading(false); }
@@ -885,18 +793,18 @@ export default function BattleMapPrototype() {
 
   const signOut = async () => {
     try { await api<{ signedOut: boolean }>("/api/auth/logout", { method: "POST", body: "{}" }); } catch { /* Local state still signs out. */ }
-    clearSession(); setWorkshopOpen(false); setSignedInIdentity(null); setSelectedCampaignId(null);
-    setCampaigns([]); setInvitedIdentities([]); setError(""); setNotice(""); setAppView("login");
+    clearSession(); setWorkshopOpen(false); setSignedInIdentity(null); clearCampaigns();
+    setError(""); setNotice(""); setAppView("login");
   };
 
   const returnToCampaignHome = () => {
     const qa = Boolean(qaSessionInfo);
     clearSession(); setQaSessionInfo(null); setWorkshopOpen(false); setError(""); setAppView(qa ? "campaigns" : "dashboard");
-    void loadCampaigns(signedInIdentity, { preserveCurrent: true });
+    void loadCampaigns({ preserveCurrent: true });
   };
 
   if (appView === "campaigns") {
-    return <CampaignList identity={signedInIdentity} campaigns={campaigns} invitedIdentities={invitedIdentities} loading={campaignsLoading} mutationPending={campaignMutationPending} qaPending={qaPending} error={error} notice={notice}
+    return <CampaignList trash={trash} onRestore={(item) => void changeCampaignTrash(item)} identity={signedInIdentity} campaigns={campaigns} invitedIdentities={invitedIdentities} loading={campaignsLoading} mutationPending={campaignMutationPending} qaPending={qaPending} error={error} notice={notice}
       onEnterCampaign={(campaignId) => { setSelectedCampaignId(campaignId); setError(""); setAppView("dashboard"); }}
       onCreateCampaign={createCampaign}
       onLaunchQa={(persona) => void launchQaSession(persona)} onResetQa={() => void resetQaFixture()}
@@ -904,7 +812,7 @@ export default function BattleMapPrototype() {
   }
 
   if (appView === "dashboard" && selectedCampaign) {
-    return <CampaignHome onAccess={acceptCampaignAccess}
+    return <CampaignHome onDeleteCampaign={() => changeCampaignTrash(selectedCampaign)} onAccess={acceptCampaignAccess}
       identity={signedInIdentity} campaign={selectedCampaign} invitedIdentities={invitedIdentities} loading={campaignsLoading}
       openingCode={openingCode} openingDestination={openingDestination} renamingCode={renamingScenarioCode} error={error} notice={notice} creating={creatingScenarioFromHome}
       campaignMutationPending={campaignMutationPending}
@@ -934,7 +842,7 @@ export default function BattleMapPrototype() {
   }
 
   if (appView === "dashboard") {
-    return <CampaignList identity={signedInIdentity} campaigns={campaigns} invitedIdentities={invitedIdentities} loading={campaignsLoading} mutationPending={campaignMutationPending} qaPending={qaPending} error={error} notice={notice}
+    return <CampaignList trash={trash} onRestore={(item) => void changeCampaignTrash(item)} identity={signedInIdentity} campaigns={campaigns} invitedIdentities={invitedIdentities} loading={campaignsLoading} mutationPending={campaignMutationPending} qaPending={qaPending} error={error} notice={notice}
       onEnterCampaign={(campaignId) => { setSelectedCampaignId(campaignId); setError(""); setAppView("dashboard"); }}
       onCreateCampaign={createCampaign}
       onLaunchQa={(persona) => void launchQaSession(persona)} onResetQa={() => void resetQaFixture()}

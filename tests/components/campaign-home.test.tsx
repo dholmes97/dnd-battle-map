@@ -30,6 +30,24 @@ function home(identity: JoinIdentity, overrides: Partial<Parameters<typeof Campa
 }
 
 describe("CampaignHome", () => {
+  it("identifies the copy to delete and keeps the confirmation open if the request fails", async () => {
+    const onDeleteCampaign = vi.fn().mockRejectedValueOnce(new Error("Refresh to check this copy."));
+    home(dm, { onDeleteCampaign });
+    await userEvent.click(screen.getByRole("button", { name: "Manage campaign" }));
+    const remove = screen.getByRole("button", { name: "Delete campaign" });
+    await userEvent.click(remove);
+    const dialog = screen.getByRole("dialog", { name: "Delete Force of Nature?" });
+    expect(dialog.textContent).toContain("force-of-nature");
+    expect(dialog.textContent).toContain("30 days");
+    const keep = screen.getByRole("button", { name: "Keep campaign" });
+    expect(document.activeElement).toBe(keep);
+    await userEvent.click(keep);
+    expect(onDeleteCampaign).not.toHaveBeenCalled();
+    await userEvent.click(remove);
+    await userEvent.click(screen.getByRole("button", { name: "Move to Trash" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Refresh to check this copy.");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
   it("distinguishes native attacks from optional manual actions", async () => {
     const hero = preset("Fighter");
     home(player, {campaign: {...campaign("player"), scoreMethod: "roll",

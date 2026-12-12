@@ -1,4 +1,5 @@
 import { starterStatements, saveHero, title } from "./alder.ts";
+import { listCampaignTrash, restoreCampaign, trashCampaign } from "./adapters/d1-campaign-trash.ts";
 import { secureRollDie } from "./dice.ts";
 import { scenarioCodeFromName } from "../shared/encounter-domain.ts";
 import {
@@ -85,9 +86,36 @@ export async function handleCampaignResource(
   env: Env,
   identity: AuthenticatedIdentity,
   campaignId: string,
-  child: "hero" | "members" | "encounters" | "actions" | "email-delegation" | null,
+  child: "hero" | "members" | "encounters" | "actions" | "email-delegation" | "restore" | null,
 ): Promise<Response> {
   if (!cleanIdentifier(campaignId)) return json({ error: "Campaign not found." }, { status: 404 });
+  const access = await env.DB.prepare(
+    `SELECT cm.role, c.deleted_at, c.is_qa FROM campaigns c
+     JOIN campaign_memberships cm ON cm.campaign_id = c.id
+     WHERE c.id = ? AND cm.identity_id = ?`,
+  ).bind(campaignId, identity.id).first<{ role: string; deleted_at: number | null; is_qa: number }>();
+  if (!access) return json({ error: "Campaign access required." }, { status: 403 });
+  if (child === "restore" || (!child && request.method === "DELETE")) {
+    if (access.role !== "dm" || access.is_qa) return json({ error: "Only the campaign DM can manage Trash." }, { status: 403 });
+    if (child === "restore" && request.method !== "POST") return methodNotAllowed("POST");
+    const body = await readBoundedJsonObject(request, API_JSON_BODY_MAX_BYTES);
+    const now = Date.now();
+    if (child === "restore") {
+      if (typeof body.deletedAt !== "number" || !Number.isSafeInteger(body.deletedAt) ||
+          !await restoreCampaign(env.DB, campaignId, identity.id, body.deletedAt, now)) {
+        return json({ error: "This copy is no longer available to restore. Refresh your campaigns." }, { status: 409 });
+      }
+    } else {
+      if (typeof body.confirmSlug !== "string" || typeof body.name !== "string") {
+        return json({ error: "Confirm the campaign to delete." }, { status: 400 });
+      }
+      if (!await trashCampaign(env.DB, campaignId, identity.id, body.confirmSlug, body.name, now)) {
+        return json({ error: "This campaign changed. Refresh and check which copy to delete." }, { status: 409 });
+      }
+    }
+    return campaignListResponse(env, identity);
+  }
+  if (access.deleted_at !== null) return json({ error: "Campaign not found." }, { status: 404 });
   if (child === "hero") {
     if (request.method !== "POST") return methodNotAllowed("POST");
     const body = await readBoundedJsonObject(request, API_JSON_BODY_MAX_BYTES);
@@ -116,7 +144,7 @@ export async function handleCampaignResource(
   }
   if (child === "actions") return maintainCharacterAction(request, env, identity, campaignId);
   if (request.method === "PATCH") return renameCampaign(request, env, identity, campaignId);
-  return methodNotAllowed("PATCH");
+  return methodNotAllowed("PATCH, DELETE");
 }
 
 export async function campaignListResponse(env: Env, identity: AuthenticatedIdentity): Promise<Response> {
@@ -129,7 +157,7 @@ async function campaignAccess(env: Env, identity: AuthenticatedIdentity) {
     `SELECT c.id, c.rules_release,c.score_method,cm.hero_revision,cm.hero_draft,c.slug, c.name, cm.id AS membership_id, cm.role, cm.can_provision_scenarios
      FROM campaign_memberships cm
      JOIN campaigns c ON c.id = cm.campaign_id
-     WHERE cm.identity_id = ?
+     WHERE cm.identity_id = ? AND c.deleted_at IS NULL
      ORDER BY c.name, c.id LIMIT ?`,
   ).bind(identity.id, MAX_CAMPAIGNS).all<MembershipRow>();
   const characters = await env.DB.prepare(
@@ -139,6 +167,7 @@ async function campaignAccess(env: Env, identity: AuthenticatedIdentity) {
      FROM campaign_characters cc
      JOIN campaign_memberships controller ON controller.id = cc.controller_membership_id
      JOIN campaign_memberships access ON access.campaign_id = cc.campaign_id
+     JOIN campaigns c ON c.id = cc.campaign_id AND c.deleted_at IS NULL
      WHERE access.identity_id = ? AND cc.is_active = 1
      ORDER BY cc.campaign_id, cc.sort_order, cc.name, cc.id LIMIT ?`,
   ).bind(identity.id, MAX_CAMPAIGNS * MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN).all<CharacterRow>();
@@ -147,6 +176,7 @@ async function campaignAccess(env: Env, identity: AuthenticatedIdentity) {
      FROM campaign_memberships cm
      JOIN identities i ON i.id = cm.identity_id
      JOIN campaign_memberships access ON access.campaign_id = cm.campaign_id
+     JOIN campaigns c ON c.id = cm.campaign_id AND c.deleted_at IS NULL
      WHERE access.identity_id = ?
      ORDER BY cm.campaign_id, CASE cm.role WHEN 'dm' THEN 0 ELSE 1 END, i.display_name
      LIMIT ?`,
@@ -155,6 +185,7 @@ async function campaignAccess(env: Env, identity: AuthenticatedIdentity) {
     `SELECT e.campaign_id, e.code, e.name, e.status, e.updated_at
      FROM encounters e
      JOIN campaign_memberships cm ON cm.campaign_id = e.campaign_id
+     JOIN campaigns c ON c.id = e.campaign_id AND c.deleted_at IS NULL
      WHERE cm.identity_id = ?
      ORDER BY e.updated_at DESC, e.name, e.code LIMIT ?`,
   ).bind(identity.id, MAX_SCENARIOS).all<EncounterSummaryRow>();
@@ -172,6 +203,7 @@ async function campaignAccess(env: Env, identity: AuthenticatedIdentity) {
      FROM combat_action_profiles cap
      JOIN campaign_characters cc ON cc.id = cap.campaign_character_id
      JOIN campaign_memberships access ON access.campaign_id = cc.campaign_id
+     JOIN campaigns c ON c.id = cc.campaign_id AND c.deleted_at IS NULL
      WHERE access.identity_id = ? AND cap.is_enabled = 1
      ORDER BY cap.sort_order, cap.name, cap.id LIMIT ?`,
   ).bind(identity.id, MAX_CAMPAIGNS * MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN * MAX_COMBAT_ACTIONS_PER_OWNER)
@@ -179,6 +211,7 @@ async function campaignAccess(env: Env, identity: AuthenticatedIdentity) {
 
   return {
     identity,
+    trash: await listCampaignTrash(env.DB, identity.id, Date.now()),
     invitedIdentities: invited.results.map((entry) => ({ id: entry.id, displayName: entry.display_name })),
     items: memberships.results.map((membership) => {
       const campaignCharacters = characters.results.filter((character) => character.campaign_id === membership.id);

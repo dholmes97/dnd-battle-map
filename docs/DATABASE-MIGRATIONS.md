@@ -35,7 +35,12 @@ development server.
 
 Wrangler records applied local migrations and only applies new files on later
 runs. The Worker performs a read-only check for the marker written by migration
-0031 and fails closed with a clear error when local storage was not bootstrapped.
+0055 and fails closed with a clear error when local storage was not bootstrapped.
+
+Migration 0055 adds a nullable campaign deletion timestamp. Existing campaigns
+stay active. During a rollback, keep the Trash checks in place on any server
+reading this database. Older builds ignore the timestamp and can expose
+campaigns that are still in Trash.
 
 ## Tests
 

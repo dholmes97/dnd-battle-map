@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { AlderLaunch } from "./alder-launch";
 import { Beyond20Download } from "@/app/beyond20-download";
-import type { CampaignAccessSummary, HumanIdentity } from "@/shared/campaigns";
+import { CampaignTrash } from "./campaign-trash";
+import type { CampaignAccessSummary, HumanIdentity, TrashedCampaign } from "@/shared/campaigns";
 
 export type QaPersona = "dm" | "player1" | "player2";
 export type QaPendingAction = QaPersona | "reset" | null;
@@ -38,9 +39,11 @@ function QaSessionLauncher({ qaPending, onLaunchQa, onResetQa }: {
   </details>;
 }
 
-export function CampaignList({ identity, campaigns, invitedIdentities, loading, mutationPending, qaPending, error, notice, onEnterCampaign, onCreateCampaign, onLaunchQa, onResetQa, onSignOut }: {
+export function CampaignList({ identity, campaigns, trash, onRestore, invitedIdentities, loading, mutationPending, qaPending, error, notice, onEnterCampaign, onCreateCampaign, onLaunchQa, onResetQa, onSignOut }: {
   identity: HumanIdentity;
   campaigns: CampaignAccessSummary[];
+  trash?: TrashedCampaign[];
+  onRestore?: (campaign: TrashedCampaign) => void;
   invitedIdentities: HumanIdentity[];
   loading: boolean;
   mutationPending: boolean;
@@ -94,9 +97,13 @@ export function CampaignList({ identity, campaigns, invitedIdentities, loading, 
         })}</fieldset></div><div className="campaign-create-footer"><p>Only the four invited Google identities can be added. Campaign roles and characters remain specific to this campaign.</p><button className="primary-button" type="button" disabled={mutationPending || name.trim().length < 3} onClick={() => void submit()}>{mutationPending ? "Creating…" : "Create campaign"}</button></div></section> : null}
         {loading ? <div className="campaign-empty">Gathering your campaigns…</div> : campaigns.length === 0 ? <div className="campaign-empty">No campaigns are available for this person.</div> : <div className="scenario-card-grid campaign-card-grid">{campaigns.map((campaign) => <article className="scenario-card campaign-card" key={campaign.id}>
           <div className="scenario-card-top"><span className="scenario-status is-active">{campaign.role === "dm" ? "DM" : "Player"}</span><small>{campaign.encounters.length} {campaign.encounters.length === 1 ? "encounter" : "encounters"}</small></div>
-          <div><h3>{campaign.name}</h3><p>{membershipLabel(campaign)}</p></div>
+          <div><h3>{campaign.name}</h3>
+            {campaigns.some((other) => other.id !== campaign.id && other.name === campaign.name) &&
+              <small className="campaign-copy-slug">{campaign.slug}</small>}
+            <p>{membershipLabel(campaign)}</p></div>
           <div className="scenario-card-actions"><button type="button" onClick={() => onEnterCampaign(campaign.id)}>Open campaign<span aria-hidden="true">→</span></button></div>
         </article>)}</div>}
+      {!loading && trash && onRestore && <CampaignTrash items={trash} pending={mutationPending} onRestore={onRestore} />}
       {!loading && <AlderLaunch candidates={candidates} create={identity.canCreateCampaigns ? onCreateCampaign : undefined} pending={mutationPending} error={error} />}
       </section>
       {identity.canUseQaSessions ? <QaSessionLauncher qaPending={qaPending} onLaunchQa={onLaunchQa} onResetQa={onResetQa} /> : null}

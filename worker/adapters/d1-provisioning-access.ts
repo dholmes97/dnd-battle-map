@@ -5,6 +5,7 @@ import { MAX_CAMPAIGNS, MAX_SCENARIOS, MAX_CAMPAIGN_CHARACTERS_PER_CAMPAIGN, MAX
 export async function provisioningMembership(db: D1Database, sender: string, campaignId: string) {
   return db.prepare(`SELECT cm.id, cm.identity_id FROM campaign_memberships cm
     JOIN identities i ON i.id = cm.identity_id
+    JOIN campaigns c ON c.id = cm.campaign_id AND c.deleted_at IS NULL
     WHERE (? = '' OR cm.campaign_id = ?) AND lower(i.login_email) = ?
     AND (cm.role = 'dm' OR cm.can_provision_scenarios = 1) LIMIT 1`)
     .bind(campaignId, campaignId, sender).first<{ id: string; identity_id: string }>();
@@ -14,7 +15,7 @@ export async function provisioningMembership(db: D1Database, sender: string, cam
 export async function provisioningContext(db: D1Database, sender: string, input: Record<string, unknown>) {
   const campaigns = await db.prepare(`SELECT c.id, c.slug, c.name FROM campaigns c
     JOIN campaign_memberships cm ON cm.campaign_id = c.id JOIN identities i ON i.id = cm.identity_id
-    WHERE lower(i.login_email) = ? AND (cm.role = 'dm' OR cm.can_provision_scenarios = 1)
+    WHERE c.deleted_at IS NULL AND lower(i.login_email) = ? AND (cm.role = 'dm' OR cm.can_provision_scenarios = 1)
     ORDER BY c.name, c.id LIMIT ?`).bind(sender, MAX_CAMPAIGNS).all<{ id: string; slug: string; name: string }>();
   const campaignId = typeof input.campaignId === "string" ? input.campaignId : null;
   if (!campaignId) return { campaigns: campaigns.results, selection: selectEmailCampaign(campaigns.results, typeof input.campaignName === "string" ? input.campaignName : undefined) };

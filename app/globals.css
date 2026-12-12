@@ -241,6 +241,21 @@ button:disabled { cursor: not-allowed; }
 .campaign-management-panel h3 { margin: 0 0 0.7rem; font-family: Georgia, "Times New Roman", serif; font-size: 1.05rem; font-weight: 500; }
 .campaign-management-panel label { margin: 0.6rem 0; }
 .campaign-management-panel p { color: #8e867a; font-size: 0.75rem; }
+.campaign-deletion, .campaign-trash article {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; flex-wrap: wrap;
+  border-top: 1px solid #4a4237; padding-top: 1rem; overflow-wrap: anywhere;
+}
+.campaign-deletion { grid-column: 1 / -1; }
+.campaign-deletion h3, .campaign-deletion p { margin: 0.2rem 0; }
+.campaign-deletion > .danger-button {
+  display: inline-flex; align-items: center; gap: 0.4rem; width: auto; margin: 0;
+  padding: 0.5rem 0.8rem; font-size: 0.78rem;
+}
+.campaign-deletion > .danger-button:hover { border-color: #d9755d; background: #3b1d16; }
+.campaign-trash { margin-top: 1rem; background: #171612de; border-radius: 0.65rem; border: 1px solid #494034; }
+.campaign-trash summary { padding: 0.8rem 1rem; color: #d7bd87; font-size: 0.84rem; cursor: pointer; }
+.campaign-trash article { padding: 0.9rem 1rem; }
+.campaign-trash small, .campaign-copy-slug { display: block; color: #c4b79f; font-size: 0.75rem; margin-top: 0.35rem; }
 .campaign-management-row { display: flex; align-items: center; gap: 0.5rem; }
 .campaign-management-row button, .campaign-management-panel > section > .primary-button { min-height: 2.5rem; padding: 0.55rem 0.8rem; border: 1px solid #79623a; border-radius: 0.5rem; background: rgba(245, 198, 92, 0.07); color: #e2c477; font-size: 0.68rem; font-weight: 800; white-space: nowrap; }
 .campaign-scenarios { margin-top: clamp(3.2rem, 7vw, 5rem); }

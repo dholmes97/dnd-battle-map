@@ -353,14 +353,16 @@ async function finalizeProvisioning(
        SELECT ?, CASE WHEN
          EXISTS (SELECT 1 FROM scenario_provisioning_jobs WHERE id = ? AND status = 'finalizing')
          AND EXISTS (SELECT 1 FROM encounters WHERE id = ? AND version = ? AND draft_updated_at IS ?)
-         AND EXISTS (SELECT 1 FROM campaign_memberships WHERE id = ? AND (role = 'dm' OR can_provision_scenarios = 1))
+         AND EXISTS (SELECT 1 FROM campaign_memberships cm JOIN campaigns c ON c.id = cm.campaign_id
+           WHERE cm.id = ? AND c.deleted_at IS NULL AND (cm.role = 'dm' OR cm.can_provision_scenarios = 1))
        THEN 1 ELSE 0 END, ?`,
     ).bind(assertionId, input.job.id, target.id, input.job.baseScenarioVersion, input.manifest.expectedDraftUpdatedAt ?? null, requester.id, input.now)
     : db.prepare(
       `INSERT INTO mutation_assertions (operation_id, valid, created_at)
        SELECT ?, CASE WHEN EXISTS (
          SELECT 1 FROM scenario_provisioning_jobs WHERE id = ? AND status = 'finalizing'
-       ) AND EXISTS (SELECT 1 FROM campaign_memberships WHERE id = ? AND (role = 'dm' OR can_provision_scenarios = 1)) THEN 1 ELSE 0 END, ?`,
+       ) AND EXISTS (SELECT 1 FROM campaign_memberships cm JOIN campaigns c ON c.id = cm.campaign_id
+           WHERE cm.id = ? AND c.deleted_at IS NULL AND (cm.role = 'dm' OR cm.can_provision_scenarios = 1)) THEN 1 ELSE 0 END, ?`,
     ).bind(assertionId, input.job.id, requester.id, input.now));
   if (!dmParticipant) statements.push(db.prepare(
     `INSERT INTO participants

@@ -33,6 +33,21 @@ See the [first-session guide](docs/ALDER-CROSSING.md) and
 [SRD attribution and art provenance](docs/ALDER-SOURCES.md).
 Force of Nature and external characters keep the manual sheet workflow.
 
+## Delete or recover a campaign
+
+Open the campaign as its DM and choose **Manage campaign → Delete campaign**.
+If two campaigns have the same name, check the identifier on the campaign card
+against the one in the confirmation. **Move to Trash** ends open sessions and
+removes the campaign from everyone's list. Only the DM can see it in
+**My Campaigns → Trash** and select **Restore** within 30 days. Players can
+then rejoin the saved encounters. The isolated Interaction QA campaign is excluded.
+
+Migration `0055_campaign_trash.sql` adds the deletion timestamp. The server
+enforces the recovery deadline even while idle. Each authenticated campaign
+list request can permanently remove one expired campaign in the background.
+The same transaction queues its handout files for reference-checked storage
+cleanup. Shared maps and creature artwork stay in their catalogs.
+
 ## Local development
 
 Node.js 26.12.1 is the pinned development and CI baseline. Use the version in

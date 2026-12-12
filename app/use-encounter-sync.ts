@@ -106,7 +106,7 @@ export function viewerHeaders(participant: ParticipantSession) {
 type UseEncounterSyncInput = {
   setError: Dispatch<SetStateAction<string>>;
   setNotice: Dispatch<SetStateAction<string>>;
-  onSessionInvalid?: () => void;
+  onSessionInvalid?: (unavailable?: boolean) => void;
 };
 
 export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseEncounterSyncInput): EncounterSync {
@@ -139,7 +139,7 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
     optimisticRequestQueueRef.current = Promise.resolve();
   }, []);
 
-  const invalidateSession = useCallback(() => {
+  const invalidateSession = useCallback((unavailable = false) => {
     if (invalidSessionHandledRef.current) return;
     invalidSessionHandledRef.current = true;
     clearPendingState();
@@ -147,7 +147,7 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
     setParticipant(null);
     setState(null);
     setConnection("connecting");
-    onSessionInvalidRef.current?.();
+    onSessionInvalidRef.current?.(unavailable);
   }, [clearPendingState]);
 
   const projectPendingOperations = useCallback((authoritative: EncounterState) => {
@@ -265,6 +265,7 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
             }),
           );
           if (disposed) return;
+          if (received.status === 404) { invalidateSession(true); return; }
           if (received.status === 401) { invalidateSession(); return; }
           if (received.status === 204) {
             markLive();

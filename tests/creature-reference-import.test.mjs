@@ -100,6 +100,10 @@ test("the additive migration preserves existing rows and catalog imports round-t
   assert.deepEqual(await snapshot(), before);
   assert.equal(await db.prepare("SELECT count(*) AS total FROM creature_stat_blocks").first("total"), 0);
 
+  // Keep the preservation assertions above pinned to 0051, then run the current Worker on its schema.
+  for (const name of migrations.filter((name) => name > referenceMigration)) {
+    await applyMigration(db, directory, name);
+  }
   const { default: worker } = await import(new URL("../dist/server/index.js", import.meta.url).href);
   const catalogToken = "test-catalog-reference-token-000001";
   const mapAssets = await server.getR2Bucket("MAP_ASSETS");

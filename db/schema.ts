@@ -162,6 +162,7 @@ export const authOauthStates = sqliteTable(
 
 export const campaigns = sqliteTable("campaigns", {
   id: text("id").primaryKey(),
+  deletedAt: integer("deleted_at"),
   rulesRelease: text("rules_release"),
   scoreMethod: text("score_method"),
   slug: text("slug").notNull(),

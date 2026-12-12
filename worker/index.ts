@@ -188,6 +188,7 @@ import {
 } from "./request-security.ts";
 import { handleScenarioProvisioningApi } from "./scenario-provisioning-api.ts";
 import { authenticatedIdentity, handleAuthRequest } from "./auth.ts";
+import { purgeExpiredCampaign } from "./adapters/d1-campaign-trash.ts";
 import { handleCampaignCollection, handleCampaignResource } from "./campaigns.ts";
 import { handleQaSession, resetQaFixture } from "./qa-sessions.ts";
 import type {
@@ -211,7 +212,7 @@ const HANDOUT_API_ROUTE =
   /^\/api\/encounters\/([^/]+)\/handouts(?:\/([^/]+)(?:\/(thumbnail|display))?)?$/;
 const PRODUCTION_BACKUP_ROUTE = /^\/api\/admin\/production-backup\/(d1|r2(?:\/object)?)$/;
 const AUTH_ROUTE = /^\/api\/auth\/(session|dev-login|logout|google\/start|google\/callback)$/;
-const CAMPAIGN_RESOURCE_ROUTE = /^\/api\/campaigns\/([a-zA-Z0-9-]{1,64})(?:\/(members|encounters|actions|hero|email-delegation))?$/;
+const CAMPAIGN_RESOURCE_ROUTE = /^\/api\/campaigns\/([a-zA-Z0-9-]{1,64})(?:\/(members|encounters|actions|hero|email-delegation|restore))?$/;
 
 const PRODUCTION_BACKUP_PAGE_SIZE = 100;
 
@@ -718,8 +719,8 @@ function cleanText(value: unknown, max = 64): string {
     : "";
 }
 
-const REQUIRED_SCHEMA_MIGRATION = "0031_misty_doorman.sql";
-const REQUIRED_SCHEMA_MARKER = "google-auth-campaign-management-v1";
+const REQUIRED_SCHEMA_MIGRATION = "0055_campaign_trash.sql";
+const REQUIRED_SCHEMA_MARKER = "campaign-trash-v1";
 
 async function ensureSchema(env: Env): Promise<void> {
   if (!schemaReady) {
@@ -1307,7 +1308,8 @@ async function findEncounter(env: Env, code: string): Promise<EncounterRow | nul
             draft_map_image_id, draft_map_setup_json, draft_updated_at,
             grid_width, grid_height, current_round,
             active_initiative_order, strict_movement, updated_at
-     FROM encounters WHERE code = ?`,
+     FROM encounters WHERE code = ?
+       AND NOT EXISTS (SELECT 1 FROM campaigns c WHERE c.id = encounters.campaign_id AND c.deleted_at IS NOT NULL)`,
   )
     .bind(code)
     .first<EncounterRow>();
@@ -1437,6 +1439,7 @@ async function handleEncounterList(request: Request, env: Env): Promise<Response
     `SELECT e.code, e.name, e.status, e.updated_at
      FROM encounters e
      JOIN campaign_memberships cm ON cm.campaign_id = e.campaign_id
+     JOIN campaigns c ON c.id = e.campaign_id AND c.deleted_at IS NULL
      WHERE cm.identity_id = ?
      ORDER BY e.updated_at DESC, e.name, e.code LIMIT ?`,
   ).bind(identity.id, MAX_SCENARIOS).all<{ code: string; name: string; status: "setup" | "active" | "paused"; updated_at: number }>();
@@ -2873,6 +2876,11 @@ const worker = {
         const policy = request.method === "GET" ? RATE_LIMIT_POLICIES.authRead : RATE_LIMIT_POLICIES.campaignWrite;
         const rateLimited = await enforceRateLimit(request, env, "campaigns", policy, identity.id);
         if (rateLimited) return rateLimited;
+        if (request.method === "GET") {
+          ctx.waitUntil(purgeExpiredCampaign(env.DB, Date.now())
+            .then(() => reconcileStorageLifecycle(env.DB, env.MAP_ASSETS))
+            .catch(() => console.error("Campaign trash cleanup failed. It will retry on the next campaign list request.")));
+        }
         return await handleCampaignCollection(request, env, identity);
       } catch (error) {
         return apiFailure(error, "Campaign list API error", "The campaign list is temporarily unavailable.");
@@ -2915,7 +2923,7 @@ const worker = {
           env,
           identity,
           campaignResourceMatch[1],
-          campaignResourceMatch[2] === "hero" || campaignResourceMatch[2] === "members" || campaignResourceMatch[2] === "encounters" || campaignResourceMatch[2] === "actions" || campaignResourceMatch[2] === "email-delegation"
+          campaignResourceMatch[2] === "restore" || campaignResourceMatch[2] === "hero" || campaignResourceMatch[2] === "members" || campaignResourceMatch[2] === "encounters" || campaignResourceMatch[2] === "actions" || campaignResourceMatch[2] === "email-delegation"
             ? campaignResourceMatch[2]
             : null,
         );

@@ -58,7 +58,16 @@ export type CampaignAccessSummary = {
   }>;
 };
 
+export const CAMPAIGN_RETENTION_DAYS = 30;
+export const CAMPAIGN_RETENTION_MS = CAMPAIGN_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+export type TrashedCampaign = Pick<CampaignAccessSummary, "id" | "slug" | "name"> & {
+  deletedAt: number;
+  expiresAt: number;
+  encounterCount: number;
+};
+
 export type CampaignAccessResponse = {
+  trash?: TrashedCampaign[];
   createdId?: string;
   identity: HumanIdentity;
   invitedIdentities: HumanIdentity[];
