@@ -183,6 +183,7 @@ import {
   readBoundedJsonObject,
 } from "./request-security.ts";
 import { handleScenarioProvisioningApi } from "./scenario-provisioning-api.ts";
+import { archiveAuth } from "./archive-auth.ts";
 import { authenticatedIdentity, handleAuthRequest } from "./auth.ts";
 import { handleCampaignCollection, handleCampaignResource } from "./campaigns.ts";
 import { handleQaSession, resetQaFixture } from "./qa-sessions.ts";
@@ -206,7 +207,7 @@ const API_ROUTE =
 const HANDOUT_API_ROUTE =
   /^\/api\/encounters\/([^/]+)\/handouts(?:\/([^/]+)(?:\/(thumbnail|display))?)?$/;
 const PRODUCTION_BACKUP_ROUTE = /^\/api\/admin\/production-backup\/(d1|r2(?:\/object)?)$/;
-const AUTH_ROUTE = /^\/api\/auth\/(session|dev-login|logout|google\/start|google\/callback)$/;
+const AUTH_ROUTE = /^\/api\/auth\/(session|dev-login|logout|google\/start|google\/callback|archive\/(?:start|exchange|check|logout))$/;
 const CAMPAIGN_RESOURCE_ROUTE = /^\/api\/campaigns\/([a-zA-Z0-9-]{1,64})(?:\/(members|encounters|actions|email-delegation))?$/;
 
 const PRODUCTION_BACKUP_PAGE_SIZE = 100;
@@ -2795,15 +2796,16 @@ const worker = {
       try {
         await ensureSchema(env);
         const route = authMatch[1];
-        const policy = route === "session"
+        const policy = route === "session" || route === "archive/check"
           ? RATE_LIMIT_POLICIES.authRead
-          : route === "google/start"
+          : route === "google/start" || route === "archive/start"
             ? RATE_LIMIT_POLICIES.authStart
             : route === "google/callback"
               ? RATE_LIMIT_POLICIES.authCallback
               : RATE_LIMIT_POLICIES.authWrite;
         const rateLimited = await enforceRateLimit(request, env, `auth:${route}`, policy);
         if (rateLimited) return rateLimited;
+        if (route.startsWith("archive/")) return await archiveAuth(request, env, route.slice(8));
         return await handleAuthRequest(request, env, route);
       } catch (error) {
         return apiFailure(error, "Authentication API error", "Authentication is temporarily unavailable.");
