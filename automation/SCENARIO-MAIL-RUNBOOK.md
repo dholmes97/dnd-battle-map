@@ -14,7 +14,7 @@ text(await eval(bridge.output));
 
 The local bridge uses the existing Gmail connector. It needs no new Google login, credentials, or Gmail OAuth scope. Its pure core owns pagination, metadata-only ordering by Gmail internal date, exact sender/label checks, bounded MIME/unique-marker extraction, server provenance classification, five-reply housekeeping, and same-run label/unread verification. Connector errors and incomplete pagination fail closed. Empty queues use one search and no secret lookup, production call, body read, disk write, or provisioning-skill load.
 
-`empty` and `housekeeping_limit` end the run with one short status. Do not append routine empty checks to memory. `blocked` reports a failure and stops; do not treat it as an empty queue or continue scanning. Never invoke the poll again within the same run after it returns `human`.
+After `empty` or `housekeeping_limit`, use the Codex app's `set_thread_archived` tool with `archived: true` and no `threadId` to archive this run's Codex chat. End with one short status and include any archive failure. Leave `blocked` runs and runs that handled a human request visible for review. On `blocked`, report the failure and stop. Never invoke the poll again within the same run after it returns `human`.
 
 ## Human work
 
