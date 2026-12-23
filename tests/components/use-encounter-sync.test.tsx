@@ -367,6 +367,39 @@ describe("useEncounterSync optimistic interleavings", () => {
     await act(async () => { await Promise.resolve(); });
   });
 
+  it.each(["create-token", "create-spell-effect"] as const)("deletes a %s dismissed before the server confirmed it", async (name) => {
+    const creation = deferred<Response>();
+    const placed = { ...token, id: "confirmed", name: "Summon", kind: name === "create-token" ? "summon" : "spell-effect" } as SharedToken;
+    const sent: Array<{ command: string; tokenId?: string }> = [];
+    vi.stubGlobal("fetch", vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      sent.push(body);
+      return body.command === name ? creation.promise
+        : Promise.resolve(jsonResponse({ state: encounterState({ version: 9 }) }));
+    }));
+    const { result, setError } = renderHiddenSync();
+    const onConfirmed = vi.fn();
+    let temporary!: SharedToken;
+    let request!: Promise<unknown>;
+    act(() => {
+      request = result.current.createTokenOptimistically(
+        name, (name === "create-token" ? { name: "Summon", kind: "summon", size: "medium", speed: 30, x: 5, y: 5 } : { spellId: "moonbeam", x: 5, y: 5 }) as never,
+        (id) => (temporary = { ...placed, id }), "Placed.", onConfirmed,
+      );
+    });
+    await act(async () => { expect(await result.current.removeTokenOptimistically(temporary, "Dismissed.")).toBe(true); });
+    expect(result.current.state?.tokens).toEqual([token]);
+    expect(sent.map((body) => body.command)).toEqual([name]);
+
+    creation.resolve(jsonResponse({ tokenId: "confirmed", state: encounterState({ version: 8, tokens: [token, placed] }) }));
+    await act(async () => { await request; });
+    await waitFor(() => expect(sent.at(-1)).toMatchObject({ command: "delete-token", tokenId: "confirmed" }));
+    await waitFor(() => expect(result.current.state?.encounter.version).toBe(9));
+    expect(result.current.state?.tokens).toEqual([token]);
+    expect(onConfirmed).not.toHaveBeenCalled();
+    expect(setError).not.toHaveBeenCalledWith(expect.stringMatching(/./));
+  });
+
   it("restores a rejected optimistic deletion without a recovery response", async () => {
     const command = deferred<Response>();
     const recovery = deferred<Response>();

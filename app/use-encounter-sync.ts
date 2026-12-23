@@ -76,7 +76,7 @@ type RunOptimisticCommand = <T extends CommandResponse, Name extends CommandName
   trackHistory?: boolean,
 ) => Promise<T | null>;
 
-type CreateTokenOptimistically = <T extends CommandResponse, Name extends TokenCreationCommand>(
+type CreateTokenOptimistically = <T extends CommandResponse & { tokenId: string }, Name extends TokenCreationCommand>(
   name: Name,
   payload: CommandPayload<Name>,
   buildToken: (temporaryId: string) => SharedToken,
@@ -158,6 +158,8 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
   const previewAbortRef = useRef<AbortController | null>(null);
   const previewInFlightRef = useRef(false);
   const pendingTokenIdsRef = useRef<Set<string>>(new Set());
+  // Tokens dismissed before the server has confirmed them.
+  const dismissedTokenIdsRef = useRef<Set<string>>(new Set());
   const pendingOptimisticRef = useRef<Map<number, OptimisticMutation>>(new Map());
   const localUndoHistoryRef = useRef<HistoryEntry[]>([]);
   const localRedoHistoryRef = useRef<HistoryEntry[]>([]);
@@ -201,6 +203,7 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
     cancelPreviewBroadcast();
     notifyRemotePreviews([]);
     pendingTokenIdsRef.current.clear();
+    dismissedTokenIdsRef.current.clear();
     pendingOptimisticRef.current.clear();
     localUndoHistoryRef.current = [];
     localRedoHistoryRef.current = [];
@@ -784,23 +787,39 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
       return await runOptimisticCommand(
         name,
         payload,
-        (current) => ({ ...current, tokens: [...current.tokens, optimisticToken] }),
+        (current) => dismissedTokenIdsRef.current.has(temporaryId)
+          ? current
+          : { ...current, tokens: [...current.tokens, optimisticToken] },
         success,
-        beforeAccept,
+        (confirmed) => {
+          if (dismissedTokenIdsRef.current.has(temporaryId)) {
+            void removeTokenOptimistically({ ...optimisticToken, id: confirmed.tokenId }, `${optimisticToken.name} dismissed.`);
+          } else beforeAccept?.(confirmed);
+        },
       );
     } finally {
       pendingTokenIdsRef.current.delete(temporaryId);
+      dismissedTokenIdsRef.current.delete(temporaryId);
     }
   };
 
-  const removeTokenOptimistically = async (token: SharedToken, success: string) => Boolean(await runOptimisticCommand(
-    "delete-token",
-    { tokenId: token.id },
-    (current) => ({ ...current, tokens: current.tokens.filter((candidate) => candidate.id !== token.id) }),
-    success,
-    undefined,
-    token.kind === SPELL_EFFECT_KIND,
-  ));
+  const removeTokenOptimistically = async (token: SharedToken, success: string) => {
+    if (pendingTokenIdsRef.current.has(token.id)) {
+      // The server has no id to delete yet. Hide the token now, and delete it
+      // as soon as its creation is confirmed.
+      dismissedTokenIdsRef.current.add(token.id);
+      repaintFromAuthoritative(true);
+      return true;
+    }
+    return Boolean(await runOptimisticCommand(
+      "delete-token",
+      { tokenId: token.id },
+      (current) => ({ ...current, tokens: current.tokens.filter((candidate) => candidate.id !== token.id) }),
+      success,
+      undefined,
+      token.kind === SPELL_EFFECT_KIND,
+    ));
+  };
 
   const moveTokenOptimistically = async (
     tokenId: string,

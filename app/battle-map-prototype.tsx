@@ -35,6 +35,7 @@ import { BattleMapCommandBar, type AnnotationMode } from "@/app/battle-map-comma
 import { CombatActivityStack } from "@/app/combat-activity-stack";
 import { EncounterDialogs } from "@/app/encounter-dialogs";
 import { useHistoryShortcuts } from "@/app/use-history-shortcuts";
+import { placeAndSelectWith } from "@/app/place-and-select";
 import { useSpellDismissShortcut } from "@/app/use-spell-dismiss-shortcut";
 import { usePersonalUiSettings } from "@/app/use-personal-ui-settings";
 import { useBattleMapGestures } from "@/app/use-battle-map-gestures";
@@ -481,6 +482,7 @@ export default function BattleMapPrototype() {
   useEffect(() => () => {
     if (pingAudioContextRef.current?.state !== "closed") void pingAudioContextRef.current?.close();
   }, []);
+  const placeAndSelect = placeAndSelectWith(createTokenOptimistically, setSelectedTokenId);
   const placeCreature = async (creature: CreatureTemplate, point: MapPoint) => {
     if (!participant || !state || !movementEnabled) return;
     if (participant.role === "player" && !effectivePlacementSummonerId) {
@@ -489,7 +491,7 @@ export default function BattleMapPrototype() {
     }
     const name = placementName(state.tokens, creature);
     const summoner = state.tokens.find((token) => token.id === effectivePlacementSummonerId);
-    await createTokenOptimistically<{ tokenId: string; state: EncounterState }, "create-token">(
+    await placeAndSelect(
       "create-token",
       {
         name,
@@ -511,7 +513,6 @@ export default function BattleMapPrototype() {
       },
       (temporaryId) => placementToken(temporaryId, { ...creature, name }, point, participant, summoner),
       `${name} placed at ${creature.defaultHp} HP.`,
-      (confirmed) => setSelectedTokenId(confirmed.tokenId),
     );
   };
 
@@ -526,7 +527,7 @@ export default function BattleMapPrototype() {
     setArmedSpellId(null);
     const name = placementName(state.tokens, spell);
     const caster = state.tokens.find((token) => token.id === effectivePlacementSummonerId);
-    await createTokenOptimistically<{ tokenId: string; state: EncounterState }, "create-spell-effect">(
+    await placeAndSelect(
       "create-spell-effect",
       {
         spellId: spell.id,
@@ -536,12 +537,11 @@ export default function BattleMapPrototype() {
       },
       (temporaryId) => placementToken(temporaryId, { ...spell, name }, point, participant, caster),
       `${spell.name} manifested.`,
-      (confirmed) => setSelectedTokenId(confirmed.tokenId),
     );
   };
 
   const deleteToken = async (token: SharedToken) => {
-    if (!participant || !state || isTokenPendingCreation(token.id)) return;
+    if (!participant || !state) return;
     if (participant.role !== "dm" && ((token.kind !== SPELL_EFFECT_KIND && token.kind !== "summon") || !token.controlledByViewer)) return;
     setSelectedTokenId((current) => current === token.id ? null : current);
     await removeTokenOptimistically(token, token.kind === SPELL_EFFECT_KIND ? `${token.name} dismissed.` : "Token removed.");

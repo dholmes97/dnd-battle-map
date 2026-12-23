@@ -717,3 +717,61 @@ test("a player can dismiss an owned summon with its card and Delete", async ({ p
   await page.keyboard.press("Delete");
   await expect.poll(() => visibleTokenCount(page)).toBe(originalCount);
 });
+
+test("Delete right after a placement removes the new summon or spell, never the older one", async ({ page }) => {
+  await page.route(/^http:\/\/localhost:\d+\/api\/auth\/dev-login$/, (route) => route.continue({
+    headers: { ...route.request().headers(), "cf-connecting-ip": "192.0.2.13" },
+  }));
+  await openHydratedApplication(page);
+  await openCampaignAs(page, "Dan");
+  await page.getByRole("button", { name: "Enter encounter" }).first().click();
+  const map = page.getByRole("application", { name: /battle grid with .* visible tokens/i });
+  await expect(map).toBeVisible();
+  await expect(page.locator(".connection-live")).toBeVisible();
+  const originalCount = await visibleTokenCount(page);
+  const place = async (palette: string, tile: string, height: number) => {
+    await page.getByRole("button", { name: palette, exact: true }).click();
+    await page.locator(tile).first().click();
+    const bounds = await map.boundingBox();
+    await map.click({ position: { x: bounds!.width * 0.75, y: bounds!.height * height } });
+    const close = page.getByRole("button", { name: "Close creature palette" });
+    if (await close.isVisible()) await close.click();
+  };
+  await place("Creature palette", ".creature-tile", 0.3);
+  await expect(page.getByRole("button", { name: "Dismiss summon" })).toBeVisible();
+  const older = await page.locator(".roster-row").last().innerText();
+
+  // Hold every creation until its Delete has been pressed.
+  let release = () => {};
+  const deleted: string[] = [];
+  await page.route(/\/api\/encounters\/[^/]+\/command$/, async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.command === "delete-token") deleted.push(body.tokenId);
+    if (body.command.startsWith("create-")) await new Promise<void>((resolve) => { release = resolve; });
+    await route.continue();
+  });
+  for (const [palette, tile] of [["Creature palette", ".creature-tile"], ["Spell effects", ".spell-tile"]]) {
+    const before = deleted.length;
+    await place(palette, tile, 0.7);
+    await expect.poll(() => visibleTokenCount(page)).toBe(originalCount + 2);
+    await page.keyboard.press("Delete");
+    await expect.poll(() => visibleTokenCount(page)).toBe(originalCount + 1);
+    expect(deleted).toHaveLength(before);
+    const settled = page.waitForResponse((response) => response.request().postData()?.includes('"delete-token"') ?? false);
+    release();
+    expect((await settled).ok()).toBe(true);
+    expect(deleted).toHaveLength(before + 1);
+    await expect.poll(() => visibleTokenCount(page)).toBe(originalCount + 1);
+    await expect(page.locator(".roster-row").last()).toHaveText(older, { useInnerText: true });
+  }
+  await page.unroute(/\/api\/encounters\/[^/]+\/command$/);
+  // The server agrees after a fresh visit, not only this page.
+  await page.goto("/");
+  await page.locator(".campaign-card").filter({ hasText: "Force of Nature" }).getByRole("button", { name: /Open campaign/ }).click();
+  await page.getByRole("button", { name: "Enter encounter" }).first().click();
+  await expect(map).toBeVisible();
+  await expect.poll(() => visibleTokenCount(page)).toBe(originalCount + 1);
+  await page.locator(".roster-row").last().click();
+  await page.getByRole("button", { name: "Dismiss summon" }).click();
+  await expect.poll(() => visibleTokenCount(page)).toBe(originalCount);
+});

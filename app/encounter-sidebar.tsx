@@ -172,7 +172,7 @@ function EncounterSidebarInner({ participant, state, hidden, inCombat, rosterRow
         <span><small>Area</small><strong>{cone ? `${cone.rangeFeet} ft · ${cone.angleDegrees}° spread` : spellFootprintLabel(spell, token.size)}</strong></span>
         {cone ? <span><small>Direction</small><strong>{cone.directionDegrees}°</strong></span> : <span><small>Movement</small><strong>{canMoveToken(token) ? "Drag directly" : `Owner only · ${token.controller.name}`}</strong></span>}
       </div>
-      {cone ? <SpellConeControls token={token} isDm={participant.role === "dm"} configure={controls.configureSpellCone} />
+      {isPendingCreate(token) ? null : cone ? <SpellConeControls token={token} isDm={participant.role === "dm"} configure={controls.configureSpellCone} />
         : token.controlledByViewer ? <label className="spell-size-control">Footprint
           <select aria-label="Spell footprint size" value={SPELL_AREA_SIZES.includes(token.size as SpellAreaSize) ? token.size : "medium"} onChange={(event) => onResizeSpell(token, spell, event.target.value as SpellAreaSize)}>
             {SPELL_AREA_SIZES.map((size) => <option value={size} key={size}>{spell.shape === "square" ? `${spellAreaDiameter(size)}-ft square` : `${spellAreaDiameter(size)}-ft diameter`}</option>)}
@@ -184,7 +184,7 @@ function EncounterSidebarInner({ participant, state, hidden, inCombat, rosterRow
     </section>;
   };
   const dockableTokenCard = (token: SharedToken, spell: SpellEffectDefinition | null, pinned: boolean) => <div className={`dockable-card${pinned ? " is-pinned" : ""}`}>
-    <button type="button" className="card-lock-button" aria-label={`${pinned ? "Unlock" : "Lock"} ${token.name} card`} aria-pressed={pinned} data-tooltip={pinned ? "Unlock card from the bottom of the sidebar" : "Lock card at the bottom of the sidebar"} onClick={() => setPinnedTokenId(pinned ? null : token.id)}><Icon name={pinned ? "lock" : "unlock"} /></button>
+    <button type="button" className="card-lock-button" aria-label={`${pinned ? "Unlock" : "Lock"} ${token.name} card`} aria-pressed={pinned} disabled={isPendingCreate(token)} data-tooltip={pinned ? "Unlock card from the bottom of the sidebar" : "Lock card at the bottom of the sidebar"} onClick={() => setPinnedTokenId(pinned ? null : token.id)}><Icon name={pinned ? "lock" : "unlock"} /></button>
     {tokenCard(token, spell)}
   </div>;
   const selectedCard = selectedMapNote ? <section className="map-note-detail" aria-label={`DM note ${state.encounter.mapPackage!.notes.findIndex((note) => note.id === selectedMapNote.id) + 1}`}><div className="map-note-heading"><div><small>Private map note</small><h2>Note {state.encounter.mapPackage!.notes.findIndex((note) => note.id === selectedMapNote.id) + 1}</h2></div><IconActionButton variant="close" label="Close DM note" onClick={onCloseMapNote} /></div><p>{selectedMapNote.text}</p></section>
@@ -254,7 +254,8 @@ export const EncounterSidebar = memo(EncounterSidebarInner, (prev, next) =>
 );
 
 function TokenDetails({ participant, state, token, health, hpStep, controls, onBeginAttack, onHideToken, onDeleteToken }: { participant: ParticipantSession; state: EncounterState; token: SharedToken; health: ReturnType<typeof displayHealth>; hpStep: number | null; controls: TokenControls; onBeginAttack: (token: SharedToken) => void; onHideToken: (token: SharedToken) => void; onDeleteToken: (token: SharedToken) => void }) {
-  const controlled = token.controlledByViewer;
+  // Commands need the server's id, so a new token's controls wait for it.
+  const controlled = token.controlledByViewer && !isPendingCreate(token);
   const packMembers = initiativePackMembers(token, state.tokens);
   const secondaryMovement = secondaryMovementLabel(token);
   const canAttack = controlled && token.kind !== SPELL_EFFECT_KIND &&
