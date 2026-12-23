@@ -768,7 +768,8 @@ input:focus {
 
 .combat-roll-panel {
   position: absolute;
-  z-index: 18;
+  /* Keep the active chooser above incoming combat cards (45). */
+  z-index: 46;
   width: min(18.5rem, calc(100% - 1rem));
   min-height: 0;
   overflow: hidden;

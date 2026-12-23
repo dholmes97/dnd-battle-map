@@ -3,6 +3,35 @@ import { selectTestIdentity } from "./local-session";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
+test("a pending DM roll leaves the next attack chooser clickable", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto("/");
+  await selectTestIdentity(page, "Kevin");
+  await page.getByText("Production QA", { exact: true }).click();
+  await button(page, "Reset QA fixture").click();
+  await expect(page.getByText("Interaction QA fixture reset.")).toBeVisible();
+  await button(page, "Open QA DM").click();
+  await button(page, "Fit whole map").click();
+  await page.locator(".roster-row").filter({ hasText: "QA Champion" }).click();
+  const canvas = page.locator("canvas.map-canvas");
+  const bounds = (await canvas.boundingBox())!;
+  const cell = Math.min(bounds.width / 16, bounds.height / 12);
+  // The Scout starts at (5.5, 7.5) on the centered 16 × 12 QA map.
+  const position = { x: bounds.width / 2 - 2.5 * cell, y: bounds.height / 2 + 1.5 * cell };
+  const attackScout = async () => {
+    await button(page, "Attack…").click();
+    await canvas.click({ position });
+  };
+  await attackScout();
+  await button(page, "Roll attack").click();
+  const review = page.getByRole("group", { name: "Release attack result for QA Scout" });
+  await expect(review).toBeVisible();
+  await attackScout();
+  await page.getByRole("radio", { name: "advantage", exact: true }).check();
+  await button(page, "Roll attack").click();
+  await expect(review).toHaveCount(2);
+});
+
 test("a player changes HP, undoes and redoes it while the DM watches and replies in chat", async ({ page: dm, browser }) => {
   test.setTimeout(60_000);
   const scout = await browser.newPage();
