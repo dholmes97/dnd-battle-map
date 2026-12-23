@@ -1,3 +1,5 @@
+import { buildEncounterStateDelta, computeStateDigests } from "@/shared/state-delta";
+import { LIVE_PREVIEW_TTL_MS } from "@/shared/live-motion";
 import { createEncounter, createToken, participant } from "../fixtures/encounter";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -569,5 +571,160 @@ describe("battleMapApi deadlines", () => {
     caller.abort(new DOMException("Caller cancelled.", "AbortError"));
     await expect(request).rejects.toMatchObject({ name: "AbortError" });
     expect(receivedSignal?.aborted).toBe(true);
+  });
+});
+
+describe("useEncounterSync live motion previews and state deltas", () => {
+  it("restores a section reverted to the request snapshot during an overlapping command", async () => {
+    const reply = deferred<Response>();
+    vi.stubGlobal("fetch", vi.fn(() => reply.promise));
+    const { result } = renderHiddenSync();
+    const pending = result.current.sendCommand("set-strict-movement", { enabled: true });
+    const intermediate = encounterState({ version: 8, dmBriefing: "temporary" });
+    act(() => result.current.acceptState(intermediate));
+    const final = encounterState({ version: 9, strictMovement: true });
+    const delta = buildEncounterStateDelta(final, computeStateDigests(state));
+    expect(delta.encounter).not.toHaveProperty("dmBriefing");
+    await act(async () => {
+      reply.resolve(jsonResponse({ state: delta }));
+      await pending;
+    });
+    expect(result.current.state?.encounter.version).toBe(9);
+    expect(result.current.state?.encounter.dmBriefing).toBe(final.encounter.dmBriefing);
+  });
+
+  it("expires a remote preview while the next poll is stalled", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    let delivered = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/state")) return jsonResponse(state);
+      if (String(input).includes("/heartbeat")) return jsonResponse({ present: true });
+      if (delivered) return deferred<Response>().promise;
+      delivered = true;
+      return jsonResponse({ kind: "previews", version: 7, previewHash: "first",
+        previews: [{ tokenId: token.id, participantId: "other", participantName: "Barry", x: 9, y: 4, altitude: 0, updatedAt: 1 }] });
+    }));
+    const { result } = renderHook(() => useEncounterSync({ setError: vi.fn(), setNotice: vi.fn() }));
+    const received = vi.fn();
+    result.current.subscribeRemotePreviews(received);
+    act(() => result.current.startSession(participant, state));
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_PREVIEW_TTL_MS - 1); });
+    expect(received.mock.lastCall?.[0]).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(received).toHaveBeenLastCalledWith([]);
+    expect(result.current.state?.tokens[0].x).toBe(2);
+  });
+
+  it("delivers remote drag previews without mutating authoritative state and merges deltas cleanly", async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+    const remotePreview = {
+      tokenId: token.id,
+      participantId: "other-player",
+      participantName: "Barry",
+      x: 9.5,
+      y: 6.25,
+      altitude: 0,
+      updatedAt: 500,
+    };
+    let eventsCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/state")) return jsonResponse(state);
+      if (url.includes("/heartbeat")) return jsonResponse({ present: true });
+      if (url.includes("/events")) {
+        eventsCalls += 1;
+        if (eventsCalls === 1) {
+          return jsonResponse({
+            kind: "previews",
+            version: state.encounter.version,
+            previews: [remotePreview],
+            previewHash: "hash-1",
+          });
+        }
+        if (eventsCalls === 2) {
+          return jsonResponse({
+            kind: "delta",
+            encounter: {
+              code: state.encounter.code,
+              name: state.encounter.name,
+              version: state.encounter.version + 1,
+              status: state.encounter.status,
+              draftUpdatedAt: null,
+              currentRound: state.encounter.currentRound,
+              activeInitiativeOrder: state.encounter.activeInitiativeOrder,
+              strictMovement: state.encounter.strictMovement,
+              updatedAt: 999,
+            },
+            undo: state.undo,
+            tokenPatch: {
+              id: token.id,
+              x: 10,
+              y: 6,
+              altitude: 0,
+              movementUsed: 20,
+              movementOrigin: { x: 2, y: 2 },
+            },
+            digests: {},
+            previews: [],
+          });
+        }
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ ok: true });
+    }));
+
+    const receivedPreviews: Array<Array<{ tokenId: string; x: number; y: number }>> = [];
+    const { result } = renderHook(() => useEncounterSync({ setError: vi.fn(), setNotice: vi.fn() }));
+    const unsubscribe = result.current.subscribeRemotePreviews((list) => {
+      receivedPreviews.push(list.map(({ tokenId, x, y }) => ({ tokenId, x, y })));
+    });
+    await act(async () => {
+      result.current.startSession(participant, state);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const chatRefBeforeDelta = result.current.state?.chatMessages;
+    expect(receivedPreviews.at(-1)).toEqual([{ tokenId: token.id, x: 9.5, y: 6.25 }]);
+    expect(result.current.state?.tokens[0]).toMatchObject({ x: 2, y: 2 });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.state?.encounter.version).toBe(state.encounter.version + 1);
+    expect(result.current.state?.tokens[0]).toMatchObject({ x: 10, y: 6, movementUsed: 20 });
+    expect(result.current.state?.chatMessages).toBe(chatRefBeforeDelta);
+    expect(receivedPreviews.at(-1)).toEqual([]);
+    unsubscribe();
+  });
+
+  it("broadcasts throttled drag previews and clears on cancel", async () => {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: String(input),
+        body: init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {},
+      });
+      return jsonResponse({ ok: true });
+    }));
+    const { result } = renderHiddenSync();
+    act(() => {
+      result.current.broadcastPreview({ tokenId: token.id, x: 5, y: 4, altitude: 0 });
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(requests.some((r) => r.url.endsWith("/preview") && r.body.x === 5 && r.body.y === 4)).toBe(true);
+
+    act(() => {
+      result.current.broadcastPreview(null, { committed: false, tokenId: token.id });
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(requests.some((r) => r.url.endsWith("/preview") && r.body.clear === true && r.body.tokenId === token.id)).toBe(true);
   });
 });

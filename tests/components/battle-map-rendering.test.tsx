@@ -373,4 +373,139 @@ describe("useMapAssets", () => {
     renderAssets(createState([createToken({ kind: SPELL_EFFECT_KIND, artAsset: "/assets/spells/magic-circle-vfx.png" })]));
     expect(requestAnimationFrame).not.toHaveBeenCalled();
   });
+
+  it("interpolates incoming remote drag previews on the canvas and stops when cleared", () => {
+    const { canvas, context } = mockCanvas(1200, 800);
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    let listener: ((previews: Array<{
+      tokenId: string;
+      participantId: string;
+      participantName: string;
+      x: number;
+      y: number;
+      altitude: number;
+      updatedAt: number;
+    }>) => void) | null = null;
+    const subscribeRemotePreviews = vi.fn((cb: NonNullable<typeof listener>) => {
+      listener = cb;
+      cb([]);
+      return () => { listener = null; };
+    });
+    const hero = createToken({ id: "hero-1", name: "Dar'eleth", x: 4, y: 4 });
+    const state = createState([hero]);
+    const canvasRef = { current: canvas };
+    const pingStartedAtRef = { current: new Map<string, number>() };
+    const view = renderHook(() => useMapAssets({
+      active: true,
+      state,
+      participant,
+      preview: null,
+      placementPreview: null,
+      spellPlacementPreview: null,
+      dragOrigin: null,
+      viewport,
+      selectedTokenId: null,
+      selectedMapNoteId: null,
+      gridOpacity: 0.4,
+      showColoredTokenCenters: true,
+      showHealthRings: true,
+      sharedFogPreview: null,
+      selectedSharedFogVertex: null,
+      keyboardCursor: null,
+      pingStartedAtRef,
+      canvasRef,
+      subscribeRemotePreviews,
+    }));
+    expect(subscribeRemotePreviews).toHaveBeenCalledOnce();
+    vi.mocked(context.setLineDash).mockClear();
+
+    const frames = vi.mocked(requestAnimationFrame).mock.calls;
+    act(() => {
+      listener?.([{
+        tokenId: hero.id,
+        participantId: "other-player",
+        participantName: "Barry",
+        x: 9,
+        y: 7,
+        altitude: 0,
+        updatedAt: 1_000,
+      }]);
+    });
+    expect(frames.length).toBeGreaterThanOrEqual(1);
+    act(() => frames[frames.length - 1][0](performance.now() + 16));
+    expect(context.setLineDash).toHaveBeenCalledWith([4, 5]);
+
+    // Sending a second preview while already animating keeps the active loop.
+    act(() => {
+      listener?.([{
+        tokenId: hero.id,
+        participantId: "other-player",
+        participantName: "Barry",
+        x: 9.001,
+        y: 7.001,
+        altitude: 0,
+        updatedAt: 1_050,
+      }]);
+    });
+    // Clearing previews cancels the remote motion frame loop cleanly.
+    act(() => { listener?.([]); });
+    expect(cancelAnimationFrame).toHaveBeenCalled();
+
+    // Unmount cleanup cancels any active frame loop and unsubscribes.
+    act(() => {
+      listener?.([{
+        tokenId: hero.id,
+        participantId: "other-player",
+        participantName: "Barry",
+        x: 11,
+        y: 8,
+        altitude: 0,
+        updatedAt: 1_100,
+      }]);
+    });
+    view.unmount();
+    expect(listener).toBeNull();
+  });
+
+  it("renders remote live drag previews with a dashed trail and reuses the cached dynamic fog mask", () => {
+    const context = contextMock();
+    const maskContext = contextMock();
+    const maskCanvas = { width: 0, height: 0, getContext: () => maskContext } as unknown as HTMLCanvasElement;
+    const canvas = {
+      width: 0,
+      height: 0,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 500 }),
+      getContext: () => context,
+      ownerDocument: { createElement: () => maskCanvas },
+    } as unknown as HTMLCanvasElement;
+    const hero = createToken({ id: "hero-1", name: "Dar'eleth", x: 4, y: 4 });
+    const state = createState([hero]);
+    state.encounter.fogVisibility = {
+      mode: "dynamic",
+      polygons: [[{ x: 1, y: 1 }, { x: 10, y: 1 }, { x: 10, y: 10 }, { x: 1, y: 10 }]],
+      revealedCircles: [],
+    };
+    const remotePreviews = new Map([[hero.id, {
+      tokenId: hero.id,
+      participantId: "other-1",
+      participantName: "Dan",
+      x: 8,
+      y: 6,
+      altitude: 0,
+      updatedAt: 1_000,
+    }]]);
+
+    drawMap(canvas, state, null, null, null, null, participant, null, new Map(), viewport, new Map(), 1_000, null, null, 0.4, true, true, null, null, null, null, remotePreviews);
+    expect(maskContext.fillRect).toHaveBeenCalledTimes(1);
+    expect(context.setLineDash).toHaveBeenCalledWith([4, 5]);
+
+    // Second frame with identical fog + viewport must reuse the cached offscreen mask.
+    drawMap(canvas, state, null, null, null, null, participant, null, new Map(), viewport, new Map(), 1_050, null, null, 0.4, true, true, null, null, null, null, remotePreviews);
+    expect(maskContext.fillRect).toHaveBeenCalledTimes(1);
+    expect(context.drawImage).toHaveBeenCalledTimes(2);
+  });
 });

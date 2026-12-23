@@ -1,7 +1,7 @@
 "use client";
 
 import NextImage from "next/image";
-import { useState } from "react";
+import { memo, useState } from "react";
 import IconActionButton from "@/app/icon-action-button";
 import { Icon, SpellShapeMark } from "@/app/battle-map-ui";
 import type { TokenControls } from "@/app/use-token-controls";
@@ -116,7 +116,7 @@ type EncounterSidebarProps = {
   onRequestReset: () => void;
 };
 
-export function EncounterSidebar({ participant, state, hidden, inCombat, rosterRows, selectedToken, selectedSpell, selectedMapNote, activeOwnTurnToken, activeOwnTurnIsGroup, encounterAction, controls, onToggleGroup, onSelectToken, onBeginAttack, onCloseMapNote, onResizeSpell, onDeleteToken, canMoveToken, onHideToken, onEndTurn, onStartOrRestart, onAdvanceTurn, onPauseOrResume, onRequestReset }: EncounterSidebarProps) {
+function EncounterSidebarInner({ participant, state, hidden, inCombat, rosterRows, selectedToken, selectedSpell, selectedMapNote, activeOwnTurnToken, activeOwnTurnIsGroup, encounterAction, controls, onToggleGroup, onSelectToken, onBeginAttack, onCloseMapNote, onResizeSpell, onDeleteToken, canMoveToken, onHideToken, onEndTurn, onStartOrRestart, onAdvanceTurn, onPauseOrResume, onRequestReset }: EncounterSidebarProps) {
   const [initiativeEditorKey, setInitiativeEditorKey] = useState<string | null>(null);
   const playerCharacter = participant.role === "player"
     ? state.tokens.find((token) => token.kind === "character" && !token.summonerTokenId && token.controlledByViewer) ?? null
@@ -225,6 +225,33 @@ export function EncounterSidebar({ participant, state, hidden, inCombat, rosterR
     </div>
   </aside>;
 }
+
+export const EncounterSidebar = memo(EncounterSidebarInner, (prev, next) =>
+  prev.participant === next.participant &&
+  prev.state === next.state &&
+  prev.hidden === next.hidden &&
+  prev.inCombat === next.inCombat &&
+  prev.rosterRows === next.rosterRows &&
+  prev.selectedToken === next.selectedToken &&
+  prev.selectedSpell === next.selectedSpell &&
+  prev.selectedMapNote === next.selectedMapNote &&
+  prev.activeOwnTurnToken === next.activeOwnTurnToken &&
+  prev.activeOwnTurnIsGroup === next.activeOwnTurnIsGroup &&
+  prev.encounterAction === next.encounterAction &&
+  prev.controls.hpAmount === next.controls.hpAmount &&
+  prev.controls.effectEditorTokenId === next.controls.effectEditorTokenId &&
+  prev.controls.effectName === next.controls.effectName &&
+  prev.controls.effectType === next.controls.effectType &&
+  prev.controls.effectDuration === next.controls.effectDuration &&
+  prev.controls.effectReminder === next.controls.effectReminder &&
+  prev.controls.tokenEditorTokenId === next.controls.tokenEditorTokenId &&
+  prev.controls.tokenDrafts === next.controls.tokenDrafts &&
+  prev.controls.initiativeDrafts === next.controls.initiativeDrafts &&
+  prev.controls.initiativeStatuses === next.controls.initiativeStatuses &&
+  prev.controls.altitudeDrafts === next.controls.altitudeDrafts &&
+  prev.controls.temporaryHpDrafts === next.controls.temporaryHpDrafts &&
+  prev.controls.pendingDeleteTokenId === next.controls.pendingDeleteTokenId,
+);
 
 function TokenDetails({ participant, state, token, health, hpStep, controls, onBeginAttack, onHideToken, onDeleteToken }: { participant: ParticipantSession; state: EncounterState; token: SharedToken; health: ReturnType<typeof displayHealth>; hpStep: number | null; controls: TokenControls; onBeginAttack: (token: SharedToken) => void; onHideToken: (token: SharedToken) => void; onDeleteToken: (token: SharedToken) => void }) {
   const controlled = token.controlledByViewer;

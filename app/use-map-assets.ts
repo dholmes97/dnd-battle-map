@@ -5,11 +5,12 @@ import { drawMap, type BattleMapViewport, type PlacementPreview, type SpellPlace
 import type { EncounterState, ParticipantSession } from "@/shared/contracts";
 import { mapSceneContentKey } from "@/shared/battle-map-policies";
 import { battleMapAnimationIsActive } from "@/shared/battle-map-animation";
+import { interpolateRemotePreview, type RemoteTokenPreview } from "@/shared/live-motion";
 import { isSpellShapeArt } from "@/shared/spell-effects";
 
 type RenderedMapScene = { mapId: string; image: HTMLImageElement };
 
-export function useMapAssets({ active, state, participant, preview, spellHandlesTokenId, placementPreview, spellPlacementPreview, dragOrigin, viewport, selectedTokenId, selectedMapNoteId, gridOpacity, showColoredTokenCenters, showHealthRings, sharedFogPreview, selectedSharedFogVertex, keyboardCursor, pingStartedAtRef, canvasRef }: {
+export function useMapAssets({ active, state, participant, preview, spellHandlesTokenId, placementPreview, spellPlacementPreview, dragOrigin, viewport, selectedTokenId, selectedMapNoteId, gridOpacity, showColoredTokenCenters, showHealthRings, sharedFogPreview, selectedSharedFogVertex, keyboardCursor, pingStartedAtRef, canvasRef, subscribeRemotePreviews }: {
   active: boolean;
   state: EncounterState | null;
   participant: ParticipantSession | null;
@@ -29,12 +30,17 @@ export function useMapAssets({ active, state, participant, preview, spellHandles
   keyboardCursor: { x: number; y: number } | null;
   pingStartedAtRef: RefObject<Map<string, number>>;
   canvasRef: RefObject<HTMLCanvasElement | null>;
+  subscribeRemotePreviews?: (listener: (previews: RemoteTokenPreview[]) => void) => () => void;
 }) {
   const [renderedMapScene, setRenderedMapScene] = useState<RenderedMapScene | null>(null);
   const [tokenArt, setTokenArt] = useState<Map<string, HTMLImageElement>>(new Map());
   const tokenArtRef = useRef(tokenArt);
   const loadingTokenArtRef = useRef(new Map<string, Promise<HTMLImageElement | null>>());
   const wantedTokenArtAssetsRef = useRef(new Set<string>());
+  const canvasSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const remoteTargetsRef = useRef<Map<string, RemoteTokenPreview>>(new Map());
+  const remoteRenderedRef = useRef<Map<string, RemoteTokenPreview>>(new Map());
+  const remoteMotionFrameRef = useRef(0);
   const map = state?.encounter.mapPackage;
   const mapSceneKey = useMemo(() => mapSceneContentKey(map ?? null), [map]);
   const mapId = map?.id;
@@ -125,7 +131,33 @@ export function useMapAssets({ active, state, participant, preview, spellHandles
 
   const redraw = useCallback((animationNow = Date.now()) => {
     const scene = state?.encounter.mapPackage && renderedMapScene?.mapId === state.encounter.mapPackage.id ? renderedMapScene.image : null;
-    if (canvasRef.current && state && participant) drawMap(canvasRef.current, state, preview, placementPreview, spellPlacementPreview, dragOrigin, participant, scene, tokenArt, viewport, pingStartedAtRef.current, animationNow, selectedTokenId, selectedMapNoteId, gridOpacity, showColoredTokenCenters, showHealthRings, sharedFogPreview, selectedSharedFogVertex, keyboardCursor, spellHandlesTokenId);
+    if (canvasRef.current && state && participant) {
+      drawMap(
+        canvasRef.current,
+        state,
+        preview,
+        placementPreview,
+        spellPlacementPreview,
+        dragOrigin,
+        participant,
+        scene,
+        tokenArt,
+        viewport,
+        pingStartedAtRef.current,
+        animationNow,
+        selectedTokenId,
+        selectedMapNoteId,
+        gridOpacity,
+        showColoredTokenCenters,
+        showHealthRings,
+        sharedFogPreview,
+        selectedSharedFogVertex,
+        keyboardCursor,
+        spellHandlesTokenId,
+        remoteRenderedRef.current.size > 0 ? remoteRenderedRef.current : null,
+        canvasSizeRef.current,
+      );
+    }
   }, [canvasRef, spellHandlesTokenId, dragOrigin, gridOpacity, keyboardCursor, participant, pingStartedAtRef, placementPreview, preview, renderedMapScene, selectedMapNoteId, selectedSharedFogVertex, selectedTokenId, sharedFogPreview, showColoredTokenCenters, showHealthRings, spellPlacementPreview, state, tokenArt, viewport]);
 
   useEffect(() => {
@@ -135,17 +167,101 @@ export function useMapAssets({ active, state, participant, preview, spellHandles
   // Keep the observer attached through live updates and pointer movement.
   const paintLatest = useEffectEvent(() => redraw());
   const mapOpen = active && Boolean(state && participant);
+
+  const measureCanvasSize = useEffectEvent(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      canvasSizeRef.current = null;
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    canvasSizeRef.current = rect.width > 0 && rect.height > 0
+      ? { width: rect.width, height: rect.height }
+      : null;
+  });
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!mapOpen || !canvas) return;
+    measureCanvasSize();
     let frameId = 0;
     const observer = new ResizeObserver(() => {
       window.cancelAnimationFrame(frameId);
-      frameId = window.requestAnimationFrame(() => paintLatest());
+      frameId = window.requestAnimationFrame(() => {
+        measureCanvasSize();
+        paintLatest();
+      });
     });
     observer.observe(canvas.parentElement ?? canvas);
     return () => { observer.disconnect(); window.cancelAnimationFrame(frameId); };
   }, [mapOpen, canvasRef]);
+
+  // Smoothly interpolate incoming remote token drag previews at 60fps directly
+  // on the canvas without triggering any React state re-renders.
+  const syncRemotePreviews = useEffectEvent((incoming: RemoteTokenPreview[]) => {
+    const reducedMotion = typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const nextTargets = new Map<string, RemoteTokenPreview>();
+    for (const item of incoming) nextTargets.set(item.tokenId, item);
+    remoteTargetsRef.current = nextTargets;
+
+    for (const tokenId of remoteRenderedRef.current.keys()) {
+      if (!nextTargets.has(tokenId)) remoteRenderedRef.current.delete(tokenId);
+    }
+    for (const [tokenId, target] of nextTargets) {
+      if (reducedMotion || !remoteRenderedRef.current.has(tokenId)) {
+        const committed = state?.tokens.find((token) => token.id === tokenId);
+        remoteRenderedRef.current.set(
+          tokenId,
+          !reducedMotion && committed
+            ? { ...target, x: committed.x, y: committed.y, altitude: committed.altitude }
+            : target,
+        );
+      }
+    }
+    paintLatest();
+    if (reducedMotion || nextTargets.size === 0) {
+      if (remoteMotionFrameRef.current) {
+        cancelAnimationFrame(remoteMotionFrameRef.current);
+        remoteMotionFrameRef.current = 0;
+      }
+      return;
+    }
+    if (remoteMotionFrameRef.current) return;
+    let lastTime = performance.now();
+    const step = (now: number) => {
+      const dt = Math.max(4, Math.min(64, now - lastTime));
+      lastTime = now;
+      const alpha = 1 - Math.exp(-dt / 42);
+      let anyMoving = false;
+      for (const [tokenId, target] of remoteTargetsRef.current) {
+        const current = remoteRenderedRef.current.get(tokenId) ?? target;
+        const next = interpolateRemotePreview(current, target, alpha);
+        remoteRenderedRef.current.set(tokenId, next.value);
+        if (!next.settled) anyMoving = true;
+      }
+      paintLatest();
+      if (anyMoving && remoteTargetsRef.current.size > 0) {
+        remoteMotionFrameRef.current = requestAnimationFrame(step);
+      } else {
+        remoteMotionFrameRef.current = 0;
+      }
+    };
+    remoteMotionFrameRef.current = requestAnimationFrame(step);
+  });
+
+  useEffect(() => {
+    if (!mapOpen || !subscribeRemotePreviews) return;
+    const unsubscribe = subscribeRemotePreviews((previews) => syncRemotePreviews(previews));
+    return () => {
+      unsubscribe();
+      if (remoteMotionFrameRef.current) {
+        cancelAnimationFrame(remoteMotionFrameRef.current);
+        remoteMotionFrameRef.current = 0;
+      }
+    };
+  }, [mapOpen, subscribeRemotePreviews]);
+
   useEffect(() => {
     if (!mapOpen || !state || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const animate = () => battleMapAnimationIsActive({

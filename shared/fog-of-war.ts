@@ -124,28 +124,57 @@ function blockerSegments(fog: FogConfig, width: number, height: number): Segment
   return segments;
 }
 
-function raySegmentIntersection(origin: MapPoint, angle: number, segment: Segment): (MapPoint & { distance: number }) | null {
-  const rayX = Math.cos(angle); const rayY = Math.sin(angle); const segmentX = segment.x2 - segment.x1; const segmentY = segment.y2 - segment.y1;
-  const denominator = rayX * segmentY - rayY * segmentX;
-  if (Math.abs(denominator) < 1e-10) return null;
-  const dx = segment.x1 - origin.x; const dy = segment.y1 - origin.y;
-  const rayDistance = (dx * segmentY - dy * segmentX) / denominator; const segmentPosition = (dx * rayY - dy * rayX) / denominator;
-  if (rayDistance < 0 || segmentPosition < 0 || segmentPosition > 1) return null;
-  return { x: origin.x + rayX * rayDistance, y: origin.y + rayY * rayDistance, distance: rayDistance };
-}
-
 export function visibilityPolygon(origin: MapPoint, fog: FogConfig, width: number, height: number): MapPoint[] {
-  const segments = blockerSegments(fog, width, height); const angles: number[] = [];
+  const segments = blockerSegments(fog, width, height);
+  const segCount = segments.length;
+  // Precompute segment origin/delta arrays to avoid repeated property reads and
+  // object allocations inside the O(rays * segments) intersection loop.
+  const segX1 = new Float64Array(segCount);
+  const segY1 = new Float64Array(segCount);
+  const segDx = new Float64Array(segCount);
+  const segDy = new Float64Array(segCount);
   const points = new Map<string, MapPoint>();
-  for (const segment of segments) for (const point of [{ x: segment.x1, y: segment.y1 }, { x: segment.x2, y: segment.y2 }]) points.set(`${point.x.toFixed(6)}:${point.y.toFixed(6)}`, point);
-  for (const point of points.values()) {
-    const angle = Math.atan2(point.y - origin.y, point.x - origin.x); angles.push(angle - ANGLE_EPSILON, angle, angle + ANGLE_EPSILON);
+  for (let i = 0; i < segCount; i += 1) {
+    const segment = segments[i];
+    segX1[i] = segment.x1;
+    segY1[i] = segment.y1;
+    segDx[i] = segment.x2 - segment.x1;
+    segDy[i] = segment.y2 - segment.y1;
+    const key1 = `${segment.x1.toFixed(6)}:${segment.y1.toFixed(6)}`;
+    if (!points.has(key1)) points.set(key1, { x: segment.x1, y: segment.y1 });
+    const key2 = `${segment.x2.toFixed(6)}:${segment.y2.toFixed(6)}`;
+    if (!points.has(key2)) points.set(key2, { x: segment.x2, y: segment.y2 });
   }
-  return angles.map((angle) => {
-    let closest: (MapPoint & { distance: number }) | null = null;
-    for (const segment of segments) { const hit = raySegmentIntersection(origin, angle, segment); if (hit && (!closest || hit.distance < closest.distance)) closest = hit; }
-    return closest ? { x: closest.x, y: closest.y, angle } : null;
-  }).filter((hit): hit is MapPoint & { angle: number } => hit !== null).sort((a, b) => a.angle - b.angle).map(({ x, y }) => ({ x, y }));
+  const ox = origin.x;
+  const oy = origin.y;
+  const hits: Array<{ x: number; y: number; angle: number }> = [];
+  for (const point of points.values()) {
+    const baseAngle = Math.atan2(point.y - oy, point.x - ox);
+    for (let offset = -1; offset <= 1; offset += 1) {
+      const angle = baseAngle + offset * ANGLE_EPSILON;
+      const rayX = Math.cos(angle);
+      const rayY = Math.sin(angle);
+      let bestDistance = Infinity;
+      for (let i = 0; i < segCount; i += 1) {
+        const sdx = segDx[i];
+        const sdy = segDy[i];
+        const denominator = rayX * sdy - rayY * sdx;
+        if (denominator > -1e-10 && denominator < 1e-10) continue;
+        const dx = segX1[i] - ox;
+        const dy = segY1[i] - oy;
+        const rayDistance = (dx * sdy - dy * sdx) / denominator;
+        if (rayDistance < 0 || rayDistance >= bestDistance) continue;
+        const segmentPosition = (dx * rayY - dy * rayX) / denominator;
+        if (segmentPosition < 0 || segmentPosition > 1) continue;
+        bestDistance = rayDistance;
+      }
+      if (bestDistance < Infinity) {
+        hits.push({ x: ox + rayX * bestDistance, y: oy + rayY * bestDistance, angle });
+      }
+    }
+  }
+  hits.sort((a, b) => a.angle - b.angle);
+  return hits.map(({ x, y }) => ({ x, y }));
 }
 
 export function revealedRoundBlockers(origins: MapPoint[], polygons: MapPoint[][], circles: FogCircle[]): FogCircle[] {
@@ -161,7 +190,7 @@ export function revealedRoundBlockers(origins: MapPoint[], polygons: MapPoint[][
   }));
 }
 
-export function visibilityForViewer(mapPackage: MapPackage | null, tokens: Array<MapPoint & { kind: string; controlledByViewer: boolean }>, viewer: { role: Role } | null): FogVisibility {
+export function visibilityForViewer(mapPackage: Pick<MapPackage, "width" | "height" | "fog"> | null, tokens: Array<MapPoint & { kind: string; controlledByViewer: boolean }>, viewer: { role: Role } | null): FogVisibility {
   const fog = mapPackage?.fog;
   if (!fog || fog.mode === "off" || viewer?.role === "dm") return { mode: fog?.mode ?? "off", polygons: [] };
   if (fog.mode === "shared") return { mode: "shared", polygons: [], hiddenPolygon: fog.sharedPolygon };

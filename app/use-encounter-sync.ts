@@ -11,7 +11,27 @@ import {
 } from "@/app/battle-map-api";
 import { commandRequest } from "@/shared/command-parser";
 import { transitionTokenMove } from "@/shared/encounter-transitions";
-import { livePollingMode, scheduleAfterPoll, shouldRunLiveRequests } from "@/shared/live-polling";
+import { livePollingMode, scheduleAfterLivePoll, shouldRunLiveRequests } from "@/shared/live-polling";
+import {
+  isPreviewEventsPayload,
+  LIVE_PREVIEW_BROADCAST_INTERVAL_MS,
+  LIVE_PREVIEW_TTL_MS,
+  previewSetFingerprint,
+  shouldBroadcastPreview,
+  type LivePreviewPayload,
+  type RemoteTokenPreview,
+} from "@/shared/live-motion";
+import {
+  applyEncounterStateDelta,
+  computeStateDigests,
+  DELTA_STATE_HEADER,
+  encodeSectionDigestsHeader,
+  isEncounterStateDelta,
+  KNOWN_VERSION_HEADER,
+  STATE_DIGESTS_HEADER,
+  type EncounterStateDelta,
+  type StateSectionDigests,
+} from "@/shared/state-delta";
 import type {
   CommandName,
   CommandPayload,
@@ -79,14 +99,28 @@ export type EncounterSync = {
   moveTokenOptimistically: (tokenId: string, destination: MapPoint & { altitude: number }, encounterCode?: string) => Promise<MoveConfirmation | null>;
   isTokenPendingCreation: (tokenId: string) => boolean;
   runHistory: (direction: HistoryDirection) => Promise<boolean>;
+  broadcastPreview: (preview: LivePreviewPayload | null, options?: { committed?: boolean; tokenId?: string }) => void;
+  subscribeRemotePreviews: (listener: (previews: RemoteTokenPreview[]) => void) => () => void;
 };
 
 const HEARTBEAT_INTERVAL_MS = 20_000;
+const WAKEUP_CHANNEL_NAME = "battle-map-wakeup";
 const OPTIMISTIC_HISTORY_COMMANDS = new Set<CommandName>([
   "set-initiative", "set-initiative-group", "apply-hp", "sync-beyond20-hp", "add-effect", "remove-effect",
   "add-annotation", "remove-annotation", "create-token", "update-token",
   "create-spell-effect", "resize-spell-effect",
 ]);
+
+function postWakeupNudge(encounterCode: string, senderId: string, kind: "update" | "preview") {
+  if (typeof BroadcastChannel === "undefined") return;
+  try {
+    const channel = new BroadcastChannel(WAKEUP_CHANNEL_NAME);
+    channel.postMessage({ encounterCode, senderId, kind });
+    channel.close();
+  } catch {
+    // Ignore environments where BroadcastChannel is restricted.
+  }
+}
 
 export function sessionPayload(participant: ParticipantSession, extra: object = {}) {
   return JSON.stringify({
@@ -115,6 +149,14 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const disconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const authoritativeStateRef = useRef<EncounterState | null>(null);
+  const stateDigestsRef = useRef<StateSectionDigests>({});
+  const remotePreviewsRef = useRef<RemoteTokenPreview[]>([]);
+  const remotePreviewListenersRef = useRef<Set<(previews: RemoteTokenPreview[]) => void>>(new Set());
+  const lastPreviewSentRef = useRef<{ preview: LivePreviewPayload; sentAt: number } | null>(null);
+  const pendingPreviewRef = useRef<LivePreviewPayload | null>(null);
+  const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const previewInFlightRef = useRef(false);
   const pendingTokenIdsRef = useRef<Set<string>>(new Set());
   const pendingOptimisticRef = useRef<Map<number, OptimisticMutation>>(new Map());
   const localUndoHistoryRef = useRef<HistoryEntry[]>([]);
@@ -125,19 +167,45 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
   const invalidSessionHandledRef = useRef(false);
   const onSessionInvalidRef = useRef(onSessionInvalid);
 
+  const notifyRemotePreviews = useCallback((next: RemoteTokenPreview[]) => {
+    remotePreviewsRef.current = next;
+    for (const listener of remotePreviewListenersRef.current) listener(next);
+  }, []);
+
+  const subscribeRemotePreviews = useCallback((listener: (previews: RemoteTokenPreview[]) => void) => {
+    remotePreviewListenersRef.current.add(listener);
+    listener(remotePreviewsRef.current);
+    return () => { remotePreviewListenersRef.current.delete(listener); };
+  }, []);
+
   useEffect(() => {
     onSessionInvalidRef.current = onSessionInvalid;
   }, [onSessionInvalid]);
 
+  const cancelPreviewBroadcast = useCallback(() => {
+    if (previewTimerRef.current) {
+      clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    pendingPreviewRef.current = null;
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    previewInFlightRef.current = false;
+  }, []);
+
   const clearPendingState = useCallback(() => {
     sessionGenerationRef.current += 1;
     authoritativeStateRef.current = null;
+    stateDigestsRef.current = {};
+    lastPreviewSentRef.current = null;
+    cancelPreviewBroadcast();
+    notifyRemotePreviews([]);
     pendingTokenIdsRef.current.clear();
     pendingOptimisticRef.current.clear();
     localUndoHistoryRef.current = [];
     localRedoHistoryRef.current = [];
     optimisticRequestQueueRef.current = Promise.resolve();
-  }, []);
+  }, [cancelPreviewBroadcast, notifyRemotePreviews]);
 
   const invalidateSession = useCallback((unavailable = false) => {
     if (invalidSessionHandledRef.current) return;
@@ -168,7 +236,7 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
     else paint();
   }, [projectPendingOperations]);
 
-  const acceptAuthoritativeState = useCallback((next: EncounterState) => {
+  const acceptAuthoritativeState = useCallback((next: EncounterState, precomputedDigests?: StateSectionDigests) => {
     if (!isEncounterState(next)) {
       throw new Error("The server returned an invalid encounter state. Refresh and try again.");
     }
@@ -176,11 +244,142 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
     if (current && next.encounter.code !== current.encounter.code) return;
     if (!current || next.encounter.version >= current.encounter.version) {
       authoritativeStateRef.current = next;
+      stateDigestsRef.current = precomputedDigests
+        ? { ...stateDigestsRef.current, ...precomputedDigests }
+        : computeStateDigests(next);
     }
     // Reproject even when the response is stale: its operation may just have
     // settled, so removing that reducer must still change the visible state.
     repaintFromAuthoritative();
   }, [repaintFromAuthoritative]);
+
+  const acceptStateOrDelta = useCallback((payload: unknown, base: EncounterState | null): EncounterState => {
+    if (isEncounterStateDelta(payload)) {
+      if (!base) {
+        throw new Error("The server returned an encounter delta without a base snapshot.");
+      }
+      // Omitted sections refer to the snapshot whose digests we sent. A poll
+      // or mutation may have replaced the current snapshot in the meantime.
+      const merged = applyEncounterStateDelta(base, payload);
+      const latest = authoritativeStateRef.current;
+      if (latest && payload.encounter.version < latest.encounter.version) {
+        repaintFromAuthoritative();
+        return latest;
+      }
+      if (payload.previews !== undefined) notifyRemotePreviews(payload.previews);
+      acceptAuthoritativeState(merged, payload.digests);
+      return merged;
+    }
+    if (isEncounterState(payload)) {
+      acceptAuthoritativeState(payload);
+      return payload;
+    }
+    throw new Error("The server returned an invalid encounter state. Refresh and try again.");
+  }, [acceptAuthoritativeState, notifyRemotePreviews, repaintFromAuthoritative]);
+
+  const deltaHeaders = useCallback((): Record<string, string> => {
+    const authoritative = authoritativeStateRef.current;
+    if (!authoritative) return {};
+    const encoded = encodeSectionDigestsHeader(stateDigestsRef.current);
+    return {
+      [DELTA_STATE_HEADER]: "1",
+      [KNOWN_VERSION_HEADER]: String(authoritative.encounter.version),
+      ...(encoded ? { [STATE_DIGESTS_HEADER]: encoded } : {}),
+    };
+  }, []);
+
+  const broadcastPreview = useCallback((
+    preview: LivePreviewPayload | null,
+    options?: { committed?: boolean; tokenId?: string },
+  ) => {
+    const encounterCode = authoritativeStateRef.current?.encounter.code;
+    if (!participant || !encounterCode) return;
+    if (!preview) {
+      const hadPreview = Boolean(lastPreviewSentRef.current);
+      const clearTokenId = options?.tokenId ?? lastPreviewSentRef.current?.preview.tokenId;
+      lastPreviewSentRef.current = null;
+      cancelPreviewBroadcast();
+      if (hadPreview && !options?.committed) {
+        void battleMapApi<{ cleared: boolean }>(
+          `/api/encounters/${encodeURIComponent(encounterCode)}/preview`,
+          {
+            method: "POST",
+            body: sessionPayload(participant, { clear: true, ...(clearTokenId ? { tokenId: clearTokenId } : {}) }),
+            timeoutMs: 3_000,
+          },
+        ).then(() => {
+          postWakeupNudge(encounterCode, participant.id, "preview");
+        }).catch(() => undefined);
+      }
+      return;
+    }
+    const generation = sessionGenerationRef.current;
+    const sendNow = (item: LivePreviewPayload) => {
+      if (generation !== sessionGenerationRef.current) return;
+      if (previewInFlightRef.current) {
+        pendingPreviewRef.current = item;
+        return;
+      }
+      previewInFlightRef.current = true;
+      lastPreviewSentRef.current = { preview: item, sentAt: Date.now() };
+      const controller = new AbortController();
+      previewAbortRef.current = controller;
+      void battleMapApi<{ ok: boolean }>(
+        `/api/encounters/${encodeURIComponent(encounterCode)}/preview`,
+        {
+          method: "POST",
+          body: sessionPayload(participant, item),
+          signal: controller.signal,
+          timeoutMs: 3_000,
+        },
+      ).then(() => {
+        if (generation === sessionGenerationRef.current) {
+          postWakeupNudge(encounterCode, participant.id, "preview");
+        }
+      }).catch(() => undefined).finally(() => {
+        if (previewAbortRef.current === controller) previewAbortRef.current = null;
+        previewInFlightRef.current = false;
+        const queued = pendingPreviewRef.current;
+        if (queued && generation === sessionGenerationRef.current) {
+          pendingPreviewRef.current = null;
+          if (shouldBroadcastPreview(lastPreviewSentRef.current, queued, Date.now(), LIVE_PREVIEW_BROADCAST_INTERVAL_MS)) {
+            sendNow(queued);
+          } else if (!previewTimerRef.current) {
+            const elapsed = lastPreviewSentRef.current ? Date.now() - lastPreviewSentRef.current.sentAt : 0;
+            const delay = Math.max(10, LIVE_PREVIEW_BROADCAST_INTERVAL_MS - elapsed);
+            pendingPreviewRef.current = queued;
+            previewTimerRef.current = setTimeout(() => {
+              previewTimerRef.current = null;
+              const trailing = pendingPreviewRef.current;
+              pendingPreviewRef.current = null;
+              if (trailing && generation === sessionGenerationRef.current) sendNow(trailing);
+            }, delay);
+          }
+        }
+      });
+    };
+    const now = Date.now();
+    if (shouldBroadcastPreview(lastPreviewSentRef.current, preview, now, LIVE_PREVIEW_BROADCAST_INTERVAL_MS)) {
+      if (previewTimerRef.current) {
+        clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+      pendingPreviewRef.current = null;
+      sendNow(preview);
+      return;
+    }
+    pendingPreviewRef.current = preview;
+    if (!previewTimerRef.current) {
+      const elapsed = lastPreviewSentRef.current ? now - lastPreviewSentRef.current.sentAt : 0;
+      const delay = Math.max(10, LIVE_PREVIEW_BROADCAST_INTERVAL_MS - elapsed);
+      previewTimerRef.current = setTimeout(() => {
+        previewTimerRef.current = null;
+        const trailing = pendingPreviewRef.current;
+        pendingPreviewRef.current = null;
+        if (trailing && generation === sessionGenerationRef.current) sendNow(trailing);
+      }, delay);
+    }
+  }, [cancelPreviewBroadcast, participant]);
 
   const joinedCode = state?.encounter.code;
 
@@ -193,6 +392,27 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
     let wakeVisible: (() => void) | null = null;
     let refreshOnResume = false;
     let lastVersion = state?.encounter.version ?? 0;
+    // Bound the lifetime even if the network disappears during a drag.
+    // Use receipt time so client and server clocks need not agree.
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    const deadlines = new Map<string, { stamp: number; expires: number }>();
+    const unsubscribe = subscribeRemotePreviews((items) => {
+      clearTimeout(expiryTimer);
+      const now = Date.now();
+      for (const id of deadlines.keys()) {
+        if (!items.some(item => item.tokenId === id)) deadlines.delete(id);
+      }
+      for (const item of items) {
+        if (deadlines.get(item.tokenId)?.stamp !== item.updatedAt) {
+          deadlines.set(item.tokenId, { stamp: item.updatedAt, expires: now + LIVE_PREVIEW_TTL_MS });
+        }
+      }
+      if (!items.length) return;
+      const earliest = Math.min(...Array.from(deadlines.values(), entry => entry.expires));
+      expiryTimer = setTimeout(() => {
+        notifyRemotePreviews(items.filter(item => (deadlines.get(item.tokenId)?.expires ?? 0) > Date.now()));
+      }, Math.max(0, earliest - now));
+    });
     const headers = viewerHeaders(participant);
     const markLive = () => {
       if (disconnectTimerRef.current) clearTimeout(disconnectTimerRef.current);
@@ -204,8 +424,16 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
       disconnectTimerRef.current = setTimeout(() => { if (!disposed) setConnection("lost"); }, 8_000);
     };
     const refresh = async () => {
-      const fresh = await battleMapApi<EncounterState>(`/api/encounters/${encodeURIComponent(joinedCode)}/state`, { headers });
-      if (!disposed) { acceptAuthoritativeState(fresh); lastVersion = fresh.encounter.version; markLive(); }
+      const base = authoritativeStateRef.current;
+      const fresh = await battleMapApi<EncounterState | EncounterStateDelta>(
+        `/api/encounters/${encodeURIComponent(joinedCode)}/state`,
+        { headers: { ...headers, ...deltaHeaders() } },
+      );
+      if (!disposed) {
+        const accepted = acceptStateOrDelta(fresh, base);
+        lastVersion = Math.max(lastVersion, accepted.encounter.version);
+        markLive();
+      }
     };
     const wait = (milliseconds: number) => new Promise<void>((resolve) => {
       wakeDelay = () => {
@@ -231,6 +459,21 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
       if (shouldRunLiveRequests(document.visibilityState)) wakeForForeground();
       else { controller?.abort(); wakeDelay?.(); }
     };
+    let wakeupChannel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        wakeupChannel = new BroadcastChannel(WAKEUP_CHANNEL_NAME);
+        wakeupChannel.onmessage = (event: MessageEvent<{ encounterCode?: string; senderId?: string; kind?: string }>) => {
+          if (disposed || !shouldRunLiveRequests(document.visibilityState)) return;
+          if (event.data?.encounterCode === joinedCode && event.data?.senderId !== participant.id) {
+            if (event.data.kind === "preview" && remotePreviewsRef.current.length) return;
+            wakeDelay?.();
+          }
+        };
+      } catch {
+        wakeupChannel = null;
+      }
+    }
     const listen = async () => {
       if (shouldRunLiveRequests(document.visibilityState)) {
         try { await refresh(); } catch (caught) {
@@ -255,13 +498,17 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
         }
         controller = new AbortController();
         try {
+          const sinceVersion = Math.max(lastVersion, authoritativeStateRef.current?.encounter.version ?? 0);
+          const base = authoritativeStateRef.current;
+          const lastPreviewHash = previewSetFingerprint(remotePreviewsRef.current);
+          const previewParam = lastPreviewHash ? `&previewHash=${encodeURIComponent(lastPreviewHash)}` : "";
           const received = await battleMapRequest(
-            `/api/encounters/${encodeURIComponent(joinedCode)}/events?since=${lastVersion}`,
-            { signal: controller.signal, cache: "no-store", headers },
+            `/api/encounters/${encodeURIComponent(joinedCode)}/events?since=${sinceVersion}${previewParam}&delta=1`,
+            { signal: controller.signal, cache: "no-store", headers: { ...headers, ...deltaHeaders() } },
             async (response) => ({
               ok: response.ok,
               status: response.status,
-              state: response.status === 204 ? null : await response.json() as EncounterState,
+              payload: response.status === 204 ? null : await response.json() as unknown,
             }),
           );
           if (disposed) return;
@@ -269,9 +516,10 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
           if (received.status === 401) { invalidateSession(); return; }
           if (received.status === 204) {
             markLive();
-            const schedule = scheduleAfterPoll(
+            const schedule = scheduleAfterLivePoll(
               unchangedPolls,
               false,
+              remotePreviewsRef.current.length > 0,
               livePollingMode(authoritativeStateRef.current?.encounter.status ?? "active"),
               participant.id,
             );
@@ -279,14 +527,29 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
             await wait(schedule.delayMs);
             continue;
           }
-          if (!received.ok || !received.state) throw new Error("Live updates are unavailable.");
-          const next = received.state;
-          acceptAuthoritativeState(next);
-          lastVersion = next.encounter.version;
+          if (!received.ok || !received.payload) throw new Error("Live updates are unavailable.");
+          if (isPreviewEventsPayload(received.payload)) {
+            if (received.payload.version < (authoritativeStateRef.current?.encounter.version ?? 0)) continue;
+            notifyRemotePreviews(received.payload.previews);
+            markLive();
+            const schedule = scheduleAfterLivePoll(
+              unchangedPolls,
+              true,
+              received.payload.previews.length > 0,
+              livePollingMode(authoritativeStateRef.current?.encounter.status ?? "active"),
+              participant.id,
+            );
+            unchangedPolls = schedule.unchangedPolls;
+            await wait(schedule.delayMs);
+            continue;
+          }
+          const next = acceptStateOrDelta(received.payload, base);
+          lastVersion = Math.max(lastVersion, next.encounter.version);
           markLive();
-          const schedule = scheduleAfterPoll(
+          const schedule = scheduleAfterLivePoll(
             unchangedPolls,
             true,
+            remotePreviewsRef.current.length > 0,
             livePollingMode(next.encounter.status),
             participant.id,
           );
@@ -308,13 +571,16 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
       controller?.abort();
       wakeDelay?.();
       wakeVisible?.();
+      unsubscribe();
+      clearTimeout(expiryTimer);
+      wakeupChannel?.close();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", wakeForForeground);
       if (disconnectTimerRef.current) clearTimeout(disconnectTimerRef.current);
     };
     // The participant identity and encounter code own the long-poll lifecycle.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [acceptAuthoritativeState, invalidateSession, joinedCode, participant?.id]);
+  }, [acceptStateOrDelta, deltaHeaders, invalidateSession, joinedCode, notifyRemotePreviews, participant?.id, subscribeRemotePreviews]);
 
   useEffect(() => {
     if (!participant || !joinedCode) return;
@@ -354,9 +620,16 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
     name: Name,
     extra: CommandPayload<Name> = {} as CommandPayload<Name>,
     timeoutMs = DEFAULT_API_TIMEOUT_MS,
-  ) => battleMapApi<T>(`/api/encounters/${encodeURIComponent(encounterCode)}/command`, {
-    method: "POST", body: sessionPayload(targetParticipant, commandRequest(name, extra)), timeoutMs,
-  });
+  ) => {
+    const base = authoritativeStateRef.current;
+    const raw = await battleMapApi<T & { delta?: EncounterStateDelta }>(`/api/encounters/${encodeURIComponent(encounterCode)}/command`, {
+      method: "POST",
+      headers: deltaHeaders(),
+      body: sessionPayload(targetParticipant, commandRequest(name, extra)),
+      timeoutMs,
+    });
+    return { raw, base };
+  };
 
   const requestCommand = async <T extends CommandResponse = CommandResponse, Name extends CommandName = CommandName>(
     name: Name,
@@ -378,14 +651,26 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
     return queued;
   };
 
+  const resolveCommandResponse = <T extends CommandResponse>(raw: T & { delta?: EncounterStateDelta }, base: EncounterState | null): T => {
+    const resolvedState = acceptStateOrDelta(raw.delta ?? raw.state, base);
+    return { ...raw, state: resolvedState };
+  };
+
   const sendCommand: SendCommand = async <T extends CommandResponse = CommandResponse, Name extends CommandName = CommandName>(
     name: Name,
     extra: CommandPayload<Name> = {} as CommandPayload<Name>,
     beforeAccept?: (result: T) => void,
   ) => {
-    const result = await requestCommand<T, Name>(name, extra);
-    beforeAccept?.(result);
-    acceptAuthoritativeState(result.state);
+    const { raw, base } = await requestCommand<T, Name>(name, extra);
+    const rawPayload = raw.delta ?? raw.state;
+    const resolved = isEncounterStateDelta(rawPayload) && base
+      ? { ...raw, state: applyEncounterStateDelta(base, rawPayload) }
+      : raw;
+    beforeAccept?.(resolved);
+    const result = resolveCommandResponse(raw, base);
+    if (participant && authoritativeStateRef.current) {
+      postWakeupNudge(authoritativeStateRef.current.encounter.code, participant.id, "update");
+    }
     return result;
   };
 
@@ -440,14 +725,17 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
     setError("");
     let result: T;
     try {
-      result = await enqueueOptimisticRequest((timeoutMs) => {
+      const { raw, base } = await enqueueOptimisticRequest((timeoutMs) => {
         if (operationGeneration !== sessionGenerationRef.current) throw new Error("The operation was cancelled after leaving the scenario.");
         if (!operationParticipant || !operationEncounterCode) throw new Error("Join the encounter first.");
         return requestCommandFor<T, Name>(operationParticipant, operationEncounterCode, name, extra, timeoutMs);
       });
       if (operationGeneration !== sessionGenerationRef.current) return null;
       pendingOptimisticRef.current.delete(mutationId);
-      acceptAuthoritativeState(result.state);
+      result = resolveCommandResponse(raw, base);
+      if (operationParticipant && operationEncounterCode) {
+        postWakeupNudge(operationEncounterCode, operationParticipant.id, "update");
+      }
     } catch (commandError) {
       if (operationGeneration !== sessionGenerationRef.current) return null;
       pendingOptimisticRef.current.delete(mutationId);
@@ -475,6 +763,7 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
     clearPendingState();
     invalidSessionHandledRef.current = false;
     authoritativeStateRef.current = nextState;
+    stateDigestsRef.current = computeStateDigests(nextState);
     setParticipant(nextParticipant);
     setState(nextState);
     setConnection("connecting");
@@ -559,16 +848,26 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
     if (!moveContext.token) return null;
     setError("");
     try {
-      const result = await enqueueOptimisticRequest((timeoutMs) => {
+      cancelPreviewBroadcast();
+      lastPreviewSentRef.current = null;
+      const { result, base } = await enqueueOptimisticRequest(async (timeoutMs) => {
         if (operationGeneration !== sessionGenerationRef.current) throw new Error("The operation was cancelled after leaving the scenario.");
-        return battleMapApi<{ distance: number; overBudget: boolean; state: EncounterState }>(
+        const base = authoritativeStateRef.current;
+        const result = await battleMapApi<{ distance: number; overBudget: boolean; state?: EncounterState; delta?: EncounterStateDelta }>(
             `/api/encounters/${encodeURIComponent(encounterCode)}/move`,
-            { method: "POST", body: sessionPayload(participant, { tokenId, ...authoritativeDestination, altitude: destination.altitude }), timeoutMs },
+            {
+              method: "POST",
+              headers: deltaHeaders(),
+              body: sessionPayload(participant, { tokenId, ...authoritativeDestination, altitude: destination.altitude }),
+              timeoutMs,
+            },
           );
+        return { result, base };
       });
       if (operationGeneration !== sessionGenerationRef.current) return null;
       pendingOptimisticRef.current.delete(operationId);
-      acceptAuthoritativeState(result.state);
+      acceptStateOrDelta(result.delta ?? result.state, base);
+      postWakeupNudge(encounterCode, participant.id, "update");
       return {
         distance: result.distance,
         overBudget: result.overBudget,
@@ -632,6 +931,8 @@ export function useEncounterSync({ setError, setNotice, onSessionInvalid }: UseE
     moveTokenOptimistically,
     isTokenPendingCreation: (tokenId) => pendingTokenIdsRef.current.has(tokenId),
     runHistory,
+    broadcastPreview,
+    subscribeRemotePreviews,
   };
 }
 

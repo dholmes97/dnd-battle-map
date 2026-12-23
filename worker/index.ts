@@ -95,10 +95,25 @@ import {
   MAX_CATALOG_ENTRIES,
   MAX_CATALOG_FAMILIES,
   MAX_COMBAT_ACTIONS_PER_OWNER,
+  MAX_LIVE_PREVIEWS_PER_ENCOUNTER,
   MAX_PARTICIPANTS_PER_ENCOUNTER,
   MAX_SCENARIOS,
   RATE_LIMIT_POLICIES,
 } from "../shared/resource-limits.ts";
+import {
+  LIVE_PREVIEW_TTL_MS,
+  previewSetFingerprint,
+  validateLivePreviewInput,
+  type RemoteTokenPreview,
+} from "../shared/live-motion.ts";
+import {
+  buildEncounterStateDelta,
+  DELTA_STATE_HEADER,
+  KNOWN_VERSION_HEADER,
+  parseSectionDigestsHeader,
+  STATE_DIGESTS_HEADER,
+  type StateSectionDigests,
+} from "../shared/state-delta.ts";
 import {
   deleteHandout,
   sendChatMessage,
@@ -162,7 +177,7 @@ import {
 } from "./commands/combat-roll-commands.ts";
 import { createD1CombatRollRepository } from "./adapters/d1-combat-roll-repository.ts";
 import { redo, undo, type HistoryCommandContext } from "./commands/history-commands";
-import { createD1HistoryRepository } from "./adapters/d1-history-repository";
+import { createD1HistoryRepository, participantActions } from "./adapters/d1-history-repository";
 import { createD1MutationUnitOfWork } from "./adapters/d1-mutation-unit-of-work.ts";
 import { MutationConflictError } from "./ports/mutation-unit-of-work.ts";
 import {
@@ -174,7 +189,8 @@ import {
 import { createD1ScenarioProvisioningRepository } from "./adapters/d1-scenario-provisioning-repository.ts";
 import {
   acquireOperationLease,
-  consumeRateLimit,
+  consumeReservedRateLimit,
+  consumeRateLimitPair,
   releaseOperationLease,
   type RateLimitPolicy,
 } from "./adapters/d1-request-guard.ts";
@@ -200,7 +216,12 @@ import type {
 } from "./types";
 
 const API_ROUTE =
-  /^\/api\/encounters\/([^/]+)\/(join|state|events|heartbeat|move|command)$/;
+  /^\/api\/encounters\/([^/]+)\/(join|state|events|heartbeat|move|command|preview)$/;
+const PARTICIPANT_TOUCH_INTERVAL_MS = 15_000;
+const COMMANDS_REQUIRING_ACTIVE_MAP = new Set<CommandName>([
+  "create-scenario", "save-map-draft", "apply-map-draft",
+  "set-fog-mode", "set-vision-door-open", "update-shared-fog",
+]);
 const HANDOUT_API_ROUTE =
   /^\/api\/encounters\/([^/]+)\/handouts(?:\/([^/]+)(?:\/(thumbnail|display))?)?$/;
 const PRODUCTION_BACKUP_ROUTE = /^\/api\/admin\/production-backup\/(d1|r2(?:\/object)?)$/;
@@ -527,22 +548,25 @@ async function enforceRateLimit(
   scope: string,
   policy: RateLimitPolicy,
   subject?: string,
+  reserve = false,
 ): Promise<Response | null> {
-  const global = await consumeRateLimit(env.DB, `global:${scope}`, {
-    limit: policy.limit * 10,
-    windowMs: policy.windowMs,
-  });
-  if (!global.allowed) {
-    return json(
-      { error: "The service is receiving too many requests. Try again shortly.", code: "rate_limited" },
-      { status: 429, headers: { "retry-after": String(global.retryAfterSeconds) } },
-    );
-  }
   const client = subject || await requestClientKey(request);
-  const result = await consumeRateLimit(env.DB, `${scope}:${client}`, policy);
+  const consume = reserve ? consumeReservedRateLimit : consumeRateLimitPair;
+  const result = await consume(
+    env.DB,
+    `global:${scope}`,
+    { limit: policy.limit * 10, windowMs: policy.windowMs },
+    `${scope}:${client}`,
+    policy,
+  );
   if (result.allowed) return null;
   return json(
-    { error: "Too many requests. Try again shortly.", code: "rate_limited" },
+    {
+      error: result.scope === "global"
+        ? "The service is receiving too many requests. Try again shortly."
+        : "Too many requests. Try again shortly.",
+      code: "rate_limited",
+    },
     { status: 429, headers: { "retry-after": String(result.retryAfterSeconds) } },
   );
 }
@@ -677,8 +701,8 @@ function codeFromPath(value: string): string {
   }
 }
 
-const REQUIRED_SCHEMA_MIGRATION = "0055_campaign_trash.sql";
-const REQUIRED_SCHEMA_MARKER = "campaign-trash-v1";
+const REQUIRED_SCHEMA_MIGRATION = "0056_live_motion_previews.sql";
+const REQUIRED_SCHEMA_MARKER = "live-motion-previews-v1";
 
 async function ensureSchema(env: Env): Promise<void> {
   if (!schemaReady) {
@@ -1373,6 +1397,165 @@ async function handleEncounterList(request: Request, env: Env): Promise<Response
 
 type EncounterHeader = Pick<EncounterRow, "id" | "code" | "version">;
 
+type RawLivePreviewRow = {
+  token_id: string;
+  participant_id: string;
+  participant_name: string;
+  x: number;
+  y: number;
+  altitude: number;
+  spell_cone_direction: number | null;
+  spell_cone_range: number | null;
+  spell_cone_angle: number | null;
+  spell_area_size: string | null;
+  updated_at: number;
+};
+
+function mapRawPreviewRow(row: RawLivePreviewRow): RemoteTokenPreview {
+  return {
+    tokenId: row.token_id,
+    participantId: row.participant_id,
+    participantName: row.participant_name,
+    x: row.x,
+    y: row.y,
+    altitude: row.altitude,
+    ...(row.spell_cone_direction !== null ? { spellConeDirection: row.spell_cone_direction } : {}),
+    ...(row.spell_cone_range !== null ? { spellConeRange: row.spell_cone_range } : {}),
+    ...(row.spell_cone_angle !== null ? { spellConeAngle: row.spell_cone_angle } : {}),
+    ...(row.spell_area_size !== null ? { spellAreaSize: row.spell_area_size as RemoteTokenPreview["spellAreaSize"] } : {}),
+    updatedAt: row.updated_at,
+  };
+}
+
+async function encounterSessionWithPreviews(request: Request, env: Env, code: string, now: number) {
+  const id = cleanId(request.headers.get("x-participant-id"));
+  const secret = cleanId(request.headers.get("x-session-secret"));
+  const row = await env.DB.prepare(
+    `SELECT e.id AS encounter_id, e.code, e.version, p.id, p.name, p.role, p.identity_id,
+            p.authenticated_actor_identity_id, p.qa_persona, p.campaign_membership_id,
+            (
+              SELECT json_group_array(json_object(
+                'token_id', lp.token_id,
+                'participant_id', lp.participant_id,
+                'participant_name', lp.participant_name,
+                'x', lp.x,
+                'y', lp.y,
+                'altitude', lp.altitude,
+                'spell_cone_direction', lp.spell_cone_direction,
+                'spell_cone_range', lp.spell_cone_range,
+                'spell_cone_angle', lp.spell_cone_angle,
+                'spell_area_size', lp.spell_area_size,
+                'updated_at', lp.updated_at
+              ))
+              FROM (
+                SELECT token_id, participant_id, participant_name, x, y, altitude,
+                       spell_cone_direction, spell_cone_range, spell_cone_angle, spell_area_size, updated_at
+                FROM encounter_live_previews
+                WHERE encounter_id = e.id AND expires_at > ? AND participant_id <> ?
+                LIMIT ?
+              ) lp
+            ) AS live_previews_json
+     FROM encounters e LEFT JOIN participants p
+       ON p.encounter_id = e.id AND p.id = ? AND p.session_secret = ?
+       AND (p.qa_persona IS NULL OR p.last_seen_at > ?)
+     WHERE e.code = ? AND NOT EXISTS (
+       SELECT 1 FROM campaigns c WHERE c.id = e.campaign_id AND c.deleted_at IS NOT NULL
+     )`,
+  ).bind(now, id || "", MAX_LIVE_PREVIEWS_PER_ENCOUNTER, id || null, secret || null, now - QA_SESSION_TTL_MS, code)
+    .first<ParticipantRow & { encounter_id: string; code: string; version: number; live_previews_json?: string | null }>();
+  let rawPreviews: RawLivePreviewRow[] = [];
+  if (row?.id && row.live_previews_json && row.live_previews_json !== "[]") {
+    try {
+      const parsed = JSON.parse(row.live_previews_json);
+      if (Array.isArray(parsed)) rawPreviews = parsed as RawLivePreviewRow[];
+    } catch {
+      rawPreviews = [];
+    }
+  }
+  return {
+    encounter: row && { id: row.encounter_id, code: row.code, version: row.version },
+    participant: row?.id ? row : null,
+    rawPreviews,
+  };
+}
+
+// Preview positions change independently of committed sight. Reuse only the
+// viewer-specific visibility decision inputs for this exact encounter version.
+type PreviewSight = {
+  visible: Set<string>;
+  fog: ReturnType<typeof visibilityForViewer>;
+  expires: number;
+};
+const previewSight = new Map<string, PreviewSight>();
+
+async function filterLivePreviewsForViewer(
+  env: Env,
+  encounterId: string,
+  viewer: ParticipantRow,
+  version: number,
+  rawPreviews: RawLivePreviewRow[],
+): Promise<RemoteTokenPreview[]> {
+  if (rawPreviews.length === 0) return [];
+  if (viewer.role === "dm") return rawPreviews.map(mapRawPreviewRow);
+  const key = JSON.stringify([encounterId, version, viewer.id, viewer.identity_id]);
+  const cached = previewSight.get(key);
+  const project = (sight: PreviewSight) => rawPreviews
+    .filter(row => sight.visible.has(row.token_id) && pointVisibleToViewer(row, sight.fog))
+    .map(mapRawPreviewRow);
+  if (cached && cached.expires > Date.now()) return project(cached);
+
+  const [metaResult, tokenResult, controllerResult] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT grid_width, grid_height, active_map_setup_json, map_package_json
+       FROM encounters WHERE id = ? AND version = ?`,
+    ).bind(encounterId, version),
+    env.DB.prepare(
+      "SELECT id, x, y, kind, is_hidden, summoner_token_id, campaign_character_id FROM tokens WHERE encounter_id = ?",
+    ).bind(encounterId),
+    env.DB.prepare(
+      `SELECT cc.id AS character_id, cm.identity_id, i.display_name
+       FROM campaign_characters cc
+       JOIN campaign_memberships cm ON cm.id = cc.controller_membership_id
+       JOIN identities i ON i.id = cm.identity_id
+       WHERE cc.campaign_id = (SELECT campaign_id FROM encounters WHERE id = ?) AND cc.is_active = 1`,
+    ).bind(encounterId),
+  ]);
+  const meta = metaResult.results[0] as EncounterRow | undefined;
+  if (!meta) return [];
+  const setup = (meta.active_map_setup_json
+    ? parseStoredMapSetup(meta.active_map_setup_json, meta.grid_width, meta.grid_height)
+    : null) ?? readMapPackage(meta.map_package_json);
+  if (!setup && (meta.active_map_setup_json || meta.map_package_json)) return [];
+  const fog = setup?.fog;
+  const tokens = tokenResult.results as TokenRow[];
+  const tokenById = new Map(tokens.map((t) => [t.id, t]));
+  const controllerByCharacterId = new Map(
+    ((controllerResult.results ?? []) as Array<{ character_id: string; identity_id: string; display_name: string }>)
+      .map((c) => [c.character_id, { identityId: c.identity_id, name: c.display_name }]),
+  );
+  const dmFallback = { identityId: null, name: "Dungeon Master" };
+  const visibilityTokens = tokens.map((token) => ({
+    x: token.x,
+    y: token.y,
+    kind: token.kind,
+    controlledByViewer: Boolean(identityControlsToken(
+      viewer,
+      resolveTokenController(token, tokenById, controllerByCharacterId, dmFallback),
+    )),
+  }));
+  const visibility = visibilityForViewer(
+    fog ? { width: meta.grid_width, height: meta.grid_height, fog } : null, visibilityTokens, viewer,
+  );
+  const sight = {
+    visible: new Set(tokens.filter(token => !token.is_hidden && pointVisibleToViewer(token, visibility)).map(token => token.id)),
+    fog: visibility,
+    expires: Date.now() + LIVE_PREVIEW_TTL_MS,
+  };
+  if (previewSight.size >= 16) previewSight.delete(previewSight.keys().next().value!);
+  previewSight.set(key, sight);
+  return project(sight);
+}
+
 // Keep the most frequent read independent of the size of the map, briefing and
 // draft. The left join distinguishes a missing encounter from an invalid session.
 async function encounterSession(request: Request, env: Env, code: string) {
@@ -1969,6 +2152,17 @@ async function encounterState(
   return projectedState;
 }
 
+function stateDeltaOptions(request: Request) {
+  const url = new URL(request.url);
+  const wantsDelta = request.headers.get(DELTA_STATE_HEADER) === "1" || url.searchParams.get("delta") === "1";
+  const knownDigests: StateSectionDigests = wantsDelta
+    ? parseSectionDigestsHeader(request.headers.get(STATE_DIGESTS_HEADER))
+    : {};
+  const rawKnownVersion = request.headers.get(KNOWN_VERSION_HEADER);
+  const knownVersion = rawKnownVersion !== null && /^\d+$/.test(rawKnownVersion) ? Number(rawKnownVersion) : null;
+  return { wantsDelta, knownDigests, knownVersion };
+}
+
 async function handleStateRead(
   request: Request,
   env: Env,
@@ -1976,28 +2170,49 @@ async function handleStateRead(
   telemetry: ApiRequestTelemetry,
   poll: boolean,
 ): Promise<Response> {
-  const { encounter, participant: viewer } = await encounterSession(request, env, code);
+  const now = Date.now();
+  const session = poll
+    ? await encounterSessionWithPreviews(request, env, code, now)
+    : { ...(await encounterSession(request, env, code)), rawPreviews: [] as RawLivePreviewRow[] };
+  const { encounter, participant: viewer, rawPreviews } = session;
   if (!encounter) return json({ error: "Encounter not found." }, { status: 404 });
   if (!viewer) return json({ error: "Participant session is required." }, { status: 401 });
   const rateLimited = await enforceRateLimit(
-    request,
-    env,
+    request, env,
     `${poll ? "state-poll" : "state"}:${encounter.id}:session`,
-    RATE_LIMIT_POLICIES.authenticatedProjection,
-    viewer.id,
+    poll ? RATE_LIMIT_POLICIES.livePoll : RATE_LIMIT_POLICIES.authenticatedProjection,
+    viewer.id, poll,
   );
   if (rateLimited) return rateLimited;
+  const url = new URL(request.url);
+  const visiblePreviews = poll
+    ? await filterLivePreviewsForViewer(env, encounter.id, viewer, encounter.version, rawPreviews)
+    : [];
+  const previewHash = poll ? previewSetFingerprint(visiblePreviews) : "";
   // Version equality is authoritative: avoid loading tokens, effects, map
   // packages, chat, and dynamic sight polygons for an unchanged idle poll.
-  const since = poll ? Number(new URL(request.url).searchParams.get("since")) : null;
+  const since = poll ? Number(url.searchParams.get("since")) : null;
   if (poll && encounter.version === (Number.isFinite(since) ? since : 0)) {
+    const clientPreviewHash = url.searchParams.get("previewHash") ?? "";
+    if (previewHash !== clientPreviewHash) {
+      return json({
+        kind: "previews",
+        version: encounter.version,
+        previews: visiblePreviews,
+        previewHash,
+      });
+    }
     return new Response(null, {
       status: 204,
       headers: { "cache-control": "no-store" },
     });
   }
+  const { wantsDelta, knownDigests } = stateDeltaOptions(request);
   const state = await encounterState(env, code, viewer, telemetry);
   if (!state) return json({ error: "Encounter not found." }, { status: 404 });
+  if (wantsDelta) {
+    return json(buildEncounterStateDelta(state, knownDigests, poll ? visiblePreviews : undefined));
+  }
   return json(state);
 }
 
@@ -2039,6 +2254,7 @@ async function canControlToken(
 }
 
 async function handleCommand(
+  httpRequest: Request,
   env: Env,
   code: string,
   encounter: EncounterRow,
@@ -2050,10 +2266,12 @@ async function handleCommand(
   const parsed = parseCommandRequest(body);
   if (!parsed.ok) return json({ error: parsed.error }, { status: 400 });
   const request = parsed.request;
+  const { wantsDelta, knownDigests } = stateDeltaOptions(httpRequest);
   const unitOfWork = createD1MutationUnitOfWork(env.DB);
   const mutationDb = unitOfWork.database;
   const scenarioMapRepository = createD1ScenarioMapRepository(mutationDb);
-  const activeMapImage = encounter.active_map_image_id
+  const needsActiveMap = COMMANDS_REQUIRING_ACTIVE_MAP.has(request.command);
+  const activeMapImage = needsActiveMap && encounter.active_map_image_id
     ? await scenarioMapRepository.findMapImage(encounter.active_map_image_id)
     : null;
   const activeMapSetup = activeMapImage && encounter.active_map_setup_json
@@ -2061,7 +2279,9 @@ async function handleCommand(
     : null;
   const activeMapPackage = activeMapImage && activeMapSetup
     ? hydrateMapPackage(activeMapImage, activeMapSetup)
-    : readMapPackage(encounter.map_package_json);
+    : needsActiveMap
+      ? readMapPackage(encounter.map_package_json)
+      : null;
   const state = () => encounterState(env, code, participant, telemetry);
   const commandEncounter = {
     id: encounter.id,
@@ -2249,20 +2469,47 @@ async function handleCommand(
     }
   } catch (error) {
     if (error instanceof MutationConflictError) {
+      const conflictState = await state();
       return json({
         error: error.message,
         code: "shared_state_conflict",
-        state: await state(),
+        state: wantsDelta && conflictState
+          ? buildEncounterStateDelta(conflictState, knownDigests)
+          : conflictState,
       }, { status: 409 });
     }
     throw error;
   }
+  if (wantsDelta && outcome.payload && typeof outcome.payload === "object" && "state" in outcome.payload && outcome.payload.state) {
+    const { state: fullState, ...rest } = outcome.payload as { state: EncounterState } & Record<string, unknown>;
+    return json(
+      { ...rest, state: buildEncounterStateDelta(fullState, knownDigests) },
+      { status: outcome.status ?? 200 },
+    );
+  }
   return commandOutcomeResponse(outcome);
+}
+
+function activeFogModeFromEncounter(encounter: EncounterRow): "off" | "shared" | "dynamic" {
+  const setup = encounter.active_map_setup_json
+    ? parseStoredMapSetup(encounter.active_map_setup_json, encounter.grid_width, encounter.grid_height)
+    : readMapPackage(encounter.map_package_json);
+  return setup?.fog?.mode ?? readMapPackage(encounter.map_package_json)?.fog.mode ?? "off";
+}
+
+function scheduleParticipantTouch(env: Env, ctx: WorkerExecutionContext, participant: ParticipantRow, now: number) {
+  if (participant.last_seen_at && now - participant.last_seen_at < PARTICIPANT_TOUCH_INTERVAL_MS) return;
+  const touch = env.DB.prepare("UPDATE participants SET last_seen_at = ? WHERE id = ?")
+    .bind(now, participant.id)
+    .run()
+    .catch(() => undefined);
+  ctx?.waitUntil?.(touch);
 }
 
 async function handleApi(
   request: Request,
   env: Env,
+  ctx: WorkerExecutionContext,
   code: string,
   action: string,
   telemetry: ApiRequestTelemetry,
@@ -2277,19 +2524,14 @@ async function handleApi(
     return handleStateRead(request, env, code, telemetry, action === "events");
   }
 
-  const encounter = await findEncounter(env, code);
-  if (!encounter) return json({ error: "Encounter not found." }, { status: 404 });
-
-  const requestPolicy = action === "join"
-    ? RATE_LIMIT_POLICIES.join
-    : action === "move"
-      ? RATE_LIMIT_POLICIES.tokenMove
-      : RATE_LIMIT_POLICIES.encounterWrite;
-  const rateLimited = await enforceRateLimit(request, env, `encounter-${action}:${encounter.id}`, requestPolicy);
-  if (rateLimited) return rateLimited;
   const body = await readBoundedJsonObject(request, API_JSON_BODY_MAX_BYTES);
   const now = Date.now();
+
   if (action === "join") {
+    const encounter = await findEncounter(env, code);
+    if (!encounter) return json({ error: "Encounter not found." }, { status: 404 });
+    const rateLimited = await enforceRateLimit(request, env, `encounter-join:${encounter.id}`, RATE_LIMIT_POLICIES.join);
+    if (rateLimited) return rateLimited;
     const authenticated = await authenticatedIdentity(request, env);
     if (!authenticated) return json({ error: "Sign in before entering an encounter." }, { status: 401 });
     const requestedCampaignId = cleanId(body.campaignId);
@@ -2338,11 +2580,12 @@ async function handleApi(
       env.DB.prepare(
         `DELETE FROM actions
          WHERE encounter_id = ?
+           AND (SELECT COUNT(*) FROM actions WHERE encounter_id = ?) >= ?
            AND id NOT IN (
              SELECT id FROM actions WHERE encounter_id = ?
              ORDER BY created_at DESC, id DESC LIMIT ?
            )`,
-      ).bind(encounter.id, encounter.id, MAX_ACTIONS_PER_ENCOUNTER - 1),
+      ).bind(encounter.id, encounter.id, MAX_ACTIONS_PER_ENCOUNTER, encounter.id, MAX_ACTIONS_PER_ENCOUNTER - 1),
       env.DB.prepare(
         `INSERT INTO actions
          (id, encounter_id, participant_id, action_type, payload_json, created_at)
@@ -2376,39 +2619,135 @@ async function handleApi(
   if (!participantId || !sessionSecret) {
     return json({ error: "Participant session is required." }, { status: 401 });
   }
-  const participant = await env.DB.prepare(
-    `SELECT id, name, role, identity_id, authenticated_actor_identity_id, qa_persona, campaign_membership_id FROM participants
-     WHERE id = ? AND encounter_id = ? AND session_secret = ?
-       AND (qa_persona IS NULL OR last_seen_at > ?)`,
-  )
-    .bind(participantId, encounter.id, sessionSecret, now - QA_SESSION_TTL_MS)
-    .first<ParticipantRow>();
-  if (!participant) {
-    return json({ error: "Participant session is invalid." }, { status: 401 });
-  }
-  await env.DB.prepare(
-    "UPDATE participants SET last_seen_at = ? WHERE id = ?",
-  )
-    .bind(now, participantId)
-    .run();
+  const requestPolicy = action === "preview"
+    ? RATE_LIMIT_POLICIES.livePreview
+    : action === "move"
+      ? RATE_LIMIT_POLICIES.tokenMove
+      : RATE_LIMIT_POLICIES.encounterWrite;
+  const rateLimited = await enforceRateLimit(request, env, `encounter-${action}:${code}`, requestPolicy, participantId, action === "preview");
+  if (rateLimited) return rateLimited;
+
+  const tokenId = cleanId(body.tokenId);
+  const needsTokenLookup = (action === "move" || (action === "preview" && !body.clear)) && Boolean(tokenId);
+  const batchStatements = [
+    env.DB.prepare(
+      `SELECT id, campaign_id, code, name, dm_briefing, version, status, map_asset, map_package_json,
+              active_map_preset_id, active_map_image_id, active_map_setup_json,
+              draft_map_image_id, draft_map_setup_json, draft_updated_at,
+              grid_width, grid_height, current_round,
+              active_initiative_order, strict_movement, updated_at
+       FROM encounters WHERE code = ?
+         AND NOT EXISTS (SELECT 1 FROM campaigns c WHERE c.id = encounters.campaign_id AND c.deleted_at IS NOT NULL)`,
+    ).bind(code),
+    env.DB.prepare(
+      `SELECT p.id, p.name, p.role, p.identity_id, p.authenticated_actor_identity_id, p.qa_persona,
+              p.campaign_membership_id, p.last_seen_at
+       FROM participants p
+       JOIN encounters e ON e.id = p.encounter_id
+       WHERE e.code = ? AND p.id = ? AND p.session_secret = ?
+         AND (p.qa_persona IS NULL OR p.last_seen_at > ?)`,
+    ).bind(code, participantId, sessionSecret, now - QA_SESSION_TTL_MS),
+    ...(needsTokenLookup ? [
+      env.DB.prepare(
+        action === "preview"
+          ? `SELECT ${TOKEN_COLUMNS}, EXISTS(
+              SELECT 1 FROM encounter_live_previews lp
+              WHERE lp.encounter_id = tokens.encounter_id AND lp.expires_at <= ?
+            ) AS has_expired FROM tokens
+            WHERE id = ? AND encounter_id = (SELECT id FROM encounters WHERE code = ?)`
+          : `SELECT spell_cone_json, ${TOKEN_COLUMNS} FROM tokens
+            WHERE id = ? AND encounter_id = (SELECT id FROM encounters WHERE code = ?)`,
+      ).bind(...(action === "preview" ? [now] : []), tokenId, code),
+    ] : []),
+  ];
+  const batchResults = await env.DB.batch(batchStatements);
+  const encounter = (batchResults[0].results[0] ?? null) as EncounterRow | null;
+  if (!encounter) return json({ error: "Encounter not found." }, { status: 404 });
+  const participant = (batchResults[1].results[0] ?? null) as ParticipantRow | null;
+  if (!participant) return json({ error: "Participant session is invalid." }, { status: 401 });
+  scheduleParticipantTouch(env, ctx, participant, now);
 
   if (action === "heartbeat") {
     return json({ present: true });
   }
 
-  if (action === "command") {
-    return handleCommand(env, code, encounter, participant, body, now, telemetry);
+  if (action === "preview") {
+    if (body.clear === true) {
+      if (tokenId) {
+        await env.DB.prepare(
+          "DELETE FROM encounter_live_previews WHERE encounter_id = ? AND token_id = ? AND participant_id = ?",
+        ).bind(encounter.id, tokenId, participant.id).run();
+      } else {
+        await env.DB.prepare(
+          "DELETE FROM encounter_live_previews WHERE encounter_id = ? AND participant_id = ?",
+        ).bind(encounter.id, participant.id).run();
+      }
+      return json({ cleared: true });
+    }
+    const previewToken = (batchResults[2]?.results[0] ?? null) as (TokenRow & { has_expired: number }) | null;
+    if (!previewToken || (previewToken.kind === SPELL_EFFECT_KIND && previewToken.is_hidden && participant.role !== "dm")) {
+      return json({ error: "Token not found." }, { status: 404 });
+    }
+    const strictMovement = previewToken.kind === SPELL_EFFECT_KIND || Boolean(encounter.strict_movement);
+    const controlledByViewer = participant.role === "dm" || !strictMovement || await canControlToken(env, encounter.id, previewToken, participant);
+    const policyDenial = movementPolicyDenial({
+      strictMovement,
+      participantRole: participant.role,
+      controlledByViewer,
+      encounterStatus: encounter.status,
+    });
+    if (policyDenial) return json({ error: policyDenial.error }, { status: policyDenial.status });
+    const validated = validateLivePreviewInput(body, encounter.grid_width, encounter.grid_height);
+    if (!validated) return json({ error: "Invalid preview geometry." }, { status: 400 });
+    await env.DB.batch([
+      ...(previewToken.has_expired ? [env.DB.prepare(
+        "DELETE FROM encounter_live_previews WHERE encounter_id = ? AND expires_at <= ?",
+      ).bind(encounter.id, now)] : []),
+      env.DB.prepare(
+        `INSERT INTO encounter_live_previews
+         (encounter_id, token_id, participant_id, participant_name, x, y, altitude,
+          spell_cone_direction, spell_cone_range, spell_cone_angle, spell_area_size,
+          updated_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(encounter_id, token_id) DO UPDATE SET
+           participant_id = excluded.participant_id,
+           participant_name = excluded.participant_name,
+           x = excluded.x,
+           y = excluded.y,
+           altitude = excluded.altitude,
+           spell_cone_direction = excluded.spell_cone_direction,
+           spell_cone_range = excluded.spell_cone_range,
+           spell_cone_angle = excluded.spell_cone_angle,
+           spell_area_size = excluded.spell_area_size,
+           updated_at = excluded.updated_at,
+           expires_at = excluded.expires_at`,
+      ).bind(
+        encounter.id,
+        validated.tokenId,
+        participant.id,
+        participant.name,
+        validated.x,
+        validated.y,
+        validated.altitude,
+        validated.spellConeDirection ?? null,
+        validated.spellConeRange ?? null,
+        validated.spellConeAngle ?? null,
+        validated.spellAreaSize ?? null,
+        now,
+        now + LIVE_PREVIEW_TTL_MS,
+      ),
+    ]);
+    return json({ ok: true });
   }
 
-  const tokenId = cleanId(body.tokenId);
+  if (action === "command") {
+    return handleCommand(request, env, code, encounter, participant, body, now, telemetry);
+  }
+
   if (!tokenId) {
     return json({ error: "Token is required." }, { status: 400 });
   }
-  const token = await env.DB.prepare(
-    `SELECT ${TOKEN_COLUMNS} FROM tokens WHERE id = ? AND encounter_id = ?`,
-  )
-    .bind(tokenId, encounter.id)
-    .first<TokenRow>();
+  const token = (batchResults[2]?.results[0] ?? null) as TokenRow | null;
   if (!token || (token.kind === SPELL_EFFECT_KIND && token.is_hidden && participant.role !== "dm")) {
     return json({ error: "Token not found." }, { status: 404 });
   }
@@ -2503,7 +2842,71 @@ async function handleApi(
       }
       throw error;
     }
-    return json({ moved: true, distance, movementUsed, overBudget, state: await encounterState(env, code, participant, telemetry) });
+    const { wantsDelta, knownDigests, knownVersion } = stateDeltaOptions(request);
+    if (wantsDelta && knownVersion === encounter.version && (participant.role === "dm" || activeFogModeFromEncounter(encounter) === "off")) {
+      const projectionStartedAt = performance.now();
+      const historyRows = (await participantActions(env.DB, encounter.id, participant.id).all()).results ?? [];
+      const availableHistory = historyStacks(historyRows as import("./types.ts").ActionRow[]);
+      telemetry.projection = {
+        durationMs: Math.max(0, performance.now() - projectionStartedAt),
+        collectionReads: 1,
+        rows: { tokens: 1, effects: 0, annotations: 0, chatMessages: 0, handouts: 0, mapImages: 0 },
+      };
+      const cone = token.kind === SPELL_EFFECT_KIND && token.art_asset === SPELL_CONE_ART
+        ? readSpellCone(token.spell_cone_json)
+        : null;
+      const tokenPatch = {
+        id: tokenId,
+        x,
+        y,
+        altitude: requestedAltitude,
+        movementUsed,
+        movementOrigin,
+      };
+      return json({
+        moved: true,
+        distance,
+        movementUsed,
+        overBudget,
+        state: {
+          kind: "delta",
+          encounter: {
+            code: encounter.code,
+            name: encounter.name,
+            version: encounter.version + 1,
+            status: encounter.status,
+            draftUpdatedAt: participant.role === "dm" ? encounter.draft_updated_at : null,
+            currentRound: encounter.current_round,
+            activeInitiativeOrder: encounter.active_initiative_order,
+            strictMovement: Boolean(encounter.strict_movement),
+            updatedAt: now,
+          },
+          undo: {
+            available: availableHistory.undo.length,
+            redoAvailable: availableHistory.redo.length,
+            lastAction: availableHistory.undo[0]?.action_type ?? null,
+            nextRedoAction: availableHistory.redo[0]?.action_type ?? null,
+          },
+          tokenPatch,
+          tokens: [{
+            ...tokenPatch,
+            ...(cone ? { spellCone: { rangeFeet: cone.rangeFeet, angleDegrees: cone.angleDegrees, directionDegrees: cone.directionDegrees } } : {}),
+          }],
+          digests: knownDigests,
+        },
+      });
+    }
+    const nextState = await encounterState(env, code, participant, telemetry);
+    if (wantsDelta && nextState) {
+      return json({
+        moved: true,
+        distance,
+        movementUsed,
+        overBudget,
+        state: buildEncounterStateDelta(nextState, knownDigests),
+      });
+    }
+    return json({ moved: true, distance, movementUsed, overBudget, state: nextState });
   }
 
   return json({ error: "Method not allowed." }, { status: 405 });
@@ -2696,6 +3099,7 @@ const worker = {
         const response = await handleApi(
           request,
           env,
+          ctx,
           codeFromPath(apiMatch[1]),
           apiMatch[2],
           telemetry,

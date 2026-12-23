@@ -217,7 +217,7 @@ test("empty encounter reads, unchanged polls, and authentication before version 
     assert.deepEqual(state.tokens, []);
 
     const queries = [];
-    const probe = { prepare(sql) { queries.push(sql); return db.prepare(sql); } };
+    const probe = { batch: db.batch.bind(db), prepare(sql) { queries.push(sql); return db.prepare(sql); } };
     const route = `events?since=${state.encounter.version}`;
     assert.equal((await read(route, probe)).status, 204);
     assert.doesNotMatch(queries.join(" "), /map_package_json|setup_json|dm_briefing|journal_json|FROM tokens/i);
@@ -455,5 +455,63 @@ test("only the DM can trash the confirmed copy, restore it within 30 days and re
     const removed = [];
     await reconcileStorageLifecycle(db, { delete: async key => removed.push(key) });
     assert.deepEqual(removed.sort(), ["display-proof", "thumb-proof"]);
+  });
+});
+
+test("live deltas refresh catalog changes and remove a non-owned token moved behind shared fog", async () => {
+  const { computeStateDigests, encodeSectionDigestsHeader } = await import("../shared/state-delta.ts");
+  await withWorker(async (worker, db) => {
+    const base = "/api/encounters/EMBER-KEEP";
+    const setup = {
+      format: "dnd-map-setup", version: 1, walls: [], portals: [], labels: [], notes: [],
+      fog: { mode: "shared", walls: [], doors: [], circles: [],
+        sharedPolygon: [{x:0,y:0},{x:4,y:0},{x:4,y:4},{x:0,y:4}] },
+    };
+    await db.prepare("UPDATE encounters SET active_map_setup_json=?, strict_movement=0 WHERE code='EMBER-KEEP'")
+      .bind(JSON.stringify(setup)).run();
+    const join = async (identity) => {
+      const cookie = await login(worker, db, identity);
+      const response = await worker.fetch(request(base + "/join", { method: "POST", headers: { cookie },
+        body: JSON.stringify({ campaignId: "campaign-force-of-nature" }) }), { DB: db }, context());
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const headers = session => ({
+      "x-participant-id": session.participantId, "x-session-secret": session.sessionSecret,
+      "x-state-delta": "1", "x-known-version": String(session.state.encounter.version),
+      "x-state-digests": encodeSectionDigestsHeader(computeStateDigests(session.state)),
+    });
+    const dm = await join("identity-kevin");
+    const image = dm.state.mapImages[0];
+    await db.prepare("UPDATE map_images SET name='Updated terrain' WHERE id=?").bind(image.id).run();
+    const refresh = await worker.fetch(request(base + "/state", { headers: headers(dm) }), { DB: db }, context());
+    const delta = await refresh.json();
+    assert.equal(delta.kind, "delta");
+    assert.equal(delta.mapImages.find(item => item.id === image.id).name, "Updated terrain");
+    const player = await join("identity-dan");
+    assert.equal(player.state.encounter.fogVisibility.mode, "shared");
+    const target = player.state.tokens.find(t => !t.controlledByViewer && t.kind !== "spell-effect");
+    assert.ok(target);
+    const preview = async (version, x) => {
+      const sent = await worker.fetch(request(base + "/preview", { method: "POST",
+        body: JSON.stringify({ participantId: dm.participantId, sessionSecret: dm.sessionSecret,
+          tokenId: target.id, x, y: 2 }) }), { DB: db }, context());
+      assert.equal(sent.status, 200);
+      const poll = await worker.fetch(request(base + "/events?since=" + version + "&previewHash=previous",
+        { headers: headers(player) }), { DB: db }, context());
+      assert.equal(poll.status, 200);
+      return (await poll.json()).previews;
+    };
+    assert.equal((await preview(player.state.encounter.version, 6)).length, 1);
+    assert.deepEqual(await preview(player.state.encounter.version, 2), [], "cached sight filters the destination");
+    const moved = await worker.fetch(request(base + "/move", { method: "POST", headers: headers(player),
+      body: JSON.stringify({ participantId: player.participantId, sessionSecret: player.sessionSecret,
+        tokenId: target.id, x: 2, y: 2 }) }), { DB: db }, context());
+    assert.equal(moved.status, 200);
+    const { state } = await moved.json();
+    assert.equal(state.kind, "delta");
+    assert.equal(state.tokenPatch, undefined);
+    assert.ok(!state.tokens.some(t => t.id === target.id));
+    assert.deepEqual(await preview(state.encounter.version, 6), [], "the new version hides the committed origin");
   });
 });

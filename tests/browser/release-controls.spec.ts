@@ -500,7 +500,7 @@ test("Spell Cone can be placed, configured, and shared with a live player", asyn
     const playerCount = await visibleTokenCount(player);
 
     await page.getByRole("button", { name: "Spell effects" }).click();
-    const coneTile = page.getByRole("button", { name: /Spell Cone/ });
+    const coneTile = page.locator(".spell-palette").getByRole("button", { name: /Spell Cone/ });
     const map = page.getByRole("application", { name: /battle grid with .* visible tokens/i });
     const mapBounds = (await map.boundingBox())!;
     const paletteBounds = (await page.locator(".spell-palette").boundingBox())!;

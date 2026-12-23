@@ -45,6 +45,7 @@ import {
   spatialCoordinateAnnouncement,
   spatialKeyboardIntent,
 } from "@/shared/spatial-keyboard";
+import type { LivePreviewPayload } from "@/shared/live-motion";
 import {
   DEFAULT_SPELL_CONE,
   MAX_SPELL_CONE_RANGE_FEET,
@@ -173,6 +174,7 @@ type UseBattleMapGesturesInput = {
   onRemoveAnnotation: (annotation: SharedAnnotation) => void;
   onUpdateSharedFog: (polygon: MapPoint[]) => void;
   onAttackTarget: (tokenId: string, anchor: { x: number; y: number }) => boolean;
+  onPreviewChange?: (preview: LivePreviewPayload | null, options?: { committed?: boolean; tokenId?: string }) => void;
 };
 
 let nativeDragGhost: HTMLCanvasElement | null = null;
@@ -266,6 +268,7 @@ export function useBattleMapGestures({
   onRemoveAnnotation,
   onUpdateSharedFog,
   onAttackTarget,
+  onPreviewChange,
 }: UseBattleMapGesturesInput) {
   const [preview, setPreview] = useState<TokenPreview | null>(null);
   const [dragOrigin, setDragOrigin] = useState<MapPoint | null>(null);
@@ -320,9 +323,11 @@ export function useBattleMapGestures({
     const gesture = dragGestureRef.current;
     if (gesture?.kind !== "move" || !gesture.allowAltitude) return false;
     gesture.altitude = stepAltitude(gesture.altitude, direction);
-    setPreview({ tokenId: gesture.tokenId, ...gesture.latest, altitude: gesture.altitude });
+    const nextPreview = { tokenId: gesture.tokenId, ...gesture.latest, altitude: gesture.altitude };
+    setPreview(nextPreview);
+    onPreviewChange?.(nextPreview);
     return true;
-  }, []);
+  }, [onPreviewChange]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -331,6 +336,7 @@ export function useBattleMapGestures({
         dragGestureRef.current = null;
         setPreview(null);
         setDragging(false);
+        onPreviewChange?.(null, { committed: false, tokenId: gesture.tokenId });
         const canvas = canvasRef.current;
         if (canvas?.hasPointerCapture(gesture.pointerId)) canvas.releasePointerCapture(gesture.pointerId);
         event.preventDefault();
@@ -344,7 +350,7 @@ export function useBattleMapGestures({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [adjustDragAltitude, canvasRef]);
+  }, [adjustDragAltitude, canvasRef, onPreviewChange]);
 
   const updateEffectiveZoom = useCallback(() => {
     const canvas = canvasRef.current;
@@ -784,11 +790,15 @@ export function useBattleMapGestures({
     if (!gesture || gesture.pointerId !== event.pointerId) return;
     event.preventDefault();
     if (gesture.kind !== "move") {
-      setPreview(spellShapePreview(gesture, event));
+      const shapeNext = spellShapePreview(gesture, event);
+      setPreview(shapeNext);
+      if (shapeNext) onPreviewChange?.(shapeNext);
       return;
     }
     gesture.latest = dragPoint(event.currentTarget, gesture, event.clientX, event.clientY);
-    setPreview({ tokenId: gesture.tokenId, ...gesture.latest, altitude: gesture.altitude });
+    const nextPreview = { tokenId: gesture.tokenId, ...gesture.latest, altitude: gesture.altitude };
+    setPreview(nextPreview);
+    onPreviewChange?.(nextPreview);
   };
 
   const onCanvasPointerUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -837,23 +847,29 @@ export function useBattleMapGestures({
       setDragging(false);
       setPreview(null);
       if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+      let committedShape = false;
       if (edit && editableSpell?.id === gesture.tokenId) {
         const spell = spellEffectByArt(editableSpell.artAsset);
         if (gesture.kind === "area") {
           if (spell && edit.spellAreaSize !== undefined && edit.spellAreaSize !== gesture.size) {
             onResizeSpellEffect(editableSpell, spell, edit.spellAreaSize);
+            committedShape = true;
           }
         } else {
           const cone = editableSpell.spellCone ?? DEFAULT_SPELL_CONE;
           if (edit.spellConeRange !== undefined && edit.spellConeRange !== gesture.cone.rangeFeet && edit.spellConeRange !== cone.rangeFeet) {
             onResizeSpellCone(editableSpell, edit.spellConeRange);
+            committedShape = true;
           } else if (edit.spellConeDirection !== undefined && edit.spellConeDirection !== gesture.cone.directionDegrees && edit.spellConeDirection !== cone.directionDegrees) {
             onRotateSpellCone(editableSpell, edit.spellConeDirection);
+            committedShape = true;
           } else if (edit.spellConeAngle !== undefined && edit.spellConeAngle !== gesture.cone.angleDegrees && edit.spellConeAngle !== cone.angleDegrees) {
             onSetSpellConeAngle(editableSpell, edit.spellConeAngle);
+            committedShape = true;
           }
         }
       }
+      onPreviewChange?.(null, { committed: committedShape, tokenId: gesture.tokenId });
       return;
     }
     gesture.latest = dragPoint(event.currentTarget, gesture, event.clientX, event.clientY);
@@ -865,8 +881,10 @@ export function useBattleMapGestures({
     if (Math.hypot(gesture.latest.x - gesture.origin.x, gesture.latest.y - gesture.origin.y) < 0.001 && gesture.altitude === token?.altitude) {
       setPreview(null);
       setDragOrigin(null);
+      onPreviewChange?.(null, { committed: false, tokenId: gesture.tokenId });
       return;
     }
+    onPreviewChange?.(null, { committed: true, tokenId: gesture.tokenId });
     void onMoveToken(gesture.tokenId, { ...gesture.latest, altitude: gesture.altitude });
     setPreview(null);
     setDragOrigin(null);
@@ -897,6 +915,7 @@ export function useBattleMapGestures({
     setPreview(null);
     setDragOrigin(null);
     setDragging(false);
+    onPreviewChange?.(null, { committed: false, tokenId: gesture.tokenId });
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
 
@@ -1038,7 +1057,9 @@ export function useBattleMapGestures({
         const next = { ...keyboardMove, latest };
         setKeyboardMove(next);
         setKeyboardCursor(latest);
-        setPreview({ tokenId: next.tokenId, ...latest, altitude: next.altitude });
+        const nextPreview = { tokenId: next.tokenId, ...latest, altitude: next.altitude };
+        setPreview(nextPreview);
+        onPreviewChange?.(nextPreview);
         setKeyboardStatus(`${token?.name ?? "Token"} preview at ${spatialCoordinateAnnouncement(latest, state.grid.feetPerCell)}, altitude ${next.altitude} feet. Press Enter or Space to submit; Escape cancels.`);
         return;
       }
@@ -1086,7 +1107,9 @@ export function useBattleMapGestures({
       const altitude = stepAltitude(keyboardMove.altitude, intent.direction);
       const next = { ...keyboardMove, altitude };
       setKeyboardMove(next);
-      setPreview({ tokenId: next.tokenId, ...next.latest, altitude });
+      const nextPreview = { tokenId: next.tokenId, ...next.latest, altitude };
+      setPreview(nextPreview);
+      onPreviewChange?.(nextPreview);
       setKeyboardStatus(`Altitude ${altitude} feet. Press Enter or Space to submit; Escape cancels.`);
       return;
     }
@@ -1094,6 +1117,7 @@ export function useBattleMapGestures({
     if (intent.kind === "cancel") {
       if (!keyboardMove && !keyboardDrawStart && !keyboardFogEditing) return;
       event.preventDefault();
+      if (keyboardMove) onPreviewChange?.(null, { committed: false, tokenId: keyboardMove.tokenId });
       setKeyboardMove(null);
       setKeyboardDrawStart(null);
       setKeyboardFogEditing(false);
@@ -1108,6 +1132,7 @@ export function useBattleMapGestures({
 
     if (keyboardMove && (intent.kind === "grab" || intent.kind === "activate")) {
       event.preventDefault();
+      onPreviewChange?.(null, { committed: true, tokenId: keyboardMove.tokenId });
       void onMoveToken(keyboardMove.tokenId, { ...keyboardMove.latest, altitude: keyboardMove.altitude });
       setKeyboardMove(null);
       setPreview(null);

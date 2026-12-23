@@ -2,6 +2,7 @@ import {
   check,
   index,
   integer,
+  primaryKey,
   real,
   sqliteTable,
   text,
@@ -758,5 +759,33 @@ export const chatMessages = sqliteTable(
       table.createdAt,
       table.id,
     ).where(sql`${table.handoutId} IS NOT NULL`),
+  ],
+);
+
+export const encounterLivePreviews = sqliteTable(
+  "encounter_live_previews",
+  {
+    encounterId: text("encounter_id")
+      .notNull()
+      .references(() => encounters.id, { onDelete: "cascade" }),
+    tokenId: text("token_id").notNull(),
+    participantId: text("participant_id").notNull(),
+    participantName: text("participant_name").notNull(),
+    x: real("x").notNull(),
+    y: real("y").notNull(),
+    altitude: integer("altitude").notNull().default(0),
+    spellConeDirection: real("spell_cone_direction"),
+    spellConeRange: real("spell_cone_range"),
+    spellConeAngle: real("spell_cone_angle"),
+    spellAreaSize: text("spell_area_size"),
+    updatedAt: integer("updated_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.encounterId, table.tokenId] }),
+    index("idx_encounter_live_previews_encounter_expires").on(
+      table.encounterId,
+      table.expiresAt,
+    ),
   ],
 );

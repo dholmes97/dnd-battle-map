@@ -87,15 +87,35 @@ export function createD1MutationUnitOfWork(db: D1Database): MutationUnitOfWork {
         "UPDATE encounters SET version = version + 1, updated_at = ? WHERE id = ?",
       ).bind(input.now, input.encounterId));
     }
+    const clearedPreviewTokenId =
+      (input.actionType === "token_moved" ||
+        input.actionType === "token_updated" ||
+        input.actionType === "token_deleted" ||
+        input.actionType === "spell_effect_resized") &&
+      typeof input.actionPayload?.tokenId === "string"
+        ? input.actionPayload.tokenId
+        : null;
+    if (clearedPreviewTokenId) {
+      statements.push(db.prepare(
+        "DELETE FROM encounter_live_previews WHERE encounter_id = ? AND token_id = ?",
+      ).bind(input.encounterId, clearedPreviewTokenId));
+    }
     if (input.participantId && input.actionType) {
       statements.push(db.prepare(
         `DELETE FROM actions
          WHERE encounter_id = ?
+           AND (SELECT COUNT(*) FROM actions WHERE encounter_id = ?) >= ?
            AND id NOT IN (
              SELECT id FROM actions WHERE encounter_id = ?
              ORDER BY created_at DESC, id DESC LIMIT ?
            )`,
-      ).bind(input.encounterId, input.encounterId, MAX_ACTIONS_PER_ENCOUNTER - 1));
+      ).bind(
+        input.encounterId,
+        input.encounterId,
+        MAX_ACTIONS_PER_ENCOUNTER,
+        input.encounterId,
+        MAX_ACTIONS_PER_ENCOUNTER - 1,
+      ));
       statements.push(db.prepare(
         `INSERT INTO actions
          (id, encounter_id, participant_id, action_type, payload_json, created_at)

@@ -10,6 +10,7 @@ import { PING_DURATION_MS, PING_PULSE_MS, SPOTLIGHT_DURATION_MS, tokenHasEffect 
 import { layoutTokenLabels, type LabelRectangle, type TokenLabelRequest, type TokenLabelObstacle } from "@/shared/token-label-layout";
 
 import { placementToken } from "@/shared/token-placement";
+import type { RemoteTokenPreview } from "@/shared/live-motion";
 
 export type TokenPreview = MapPoint & {
   tokenId: string;
@@ -23,9 +24,46 @@ export type PlacementPreview = MapPoint & { creature: CreatureTemplate };
 export type SpellPlacementPreview = MapPoint & { spell: SpellEffectDefinition };
 export type BattleMapViewport = import("@/shared/battle-map-geometry").MapViewport;
 
-const fogMaskCanvases = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+type CachedFogMask = {
+  canvas: HTMLCanvasElement;
+  polygons: EncounterState["encounter"]["fogVisibility"]["polygons"];
+  revealedCircles: EncounterState["encounter"]["fogVisibility"]["revealedCircles"];
+  width: number;
+  height: number;
+  cellSize: number;
+  offsetX: number;
+  offsetY: number;
+  panX: number;
+  panY: number;
+};
+
+type CachedLabelLayout = {
+  key: string;
+  placements: ReturnType<typeof layoutTokenLabels>;
+};
+
+const fogMaskCache = new WeakMap<HTMLCanvasElement, CachedFogMask>();
+const textWidthCache = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+const labelLayoutCache = new WeakMap<HTMLCanvasElement, CachedLabelLayout>();
 const TOKEN_COLORS = ["#c97546", "#639a72", "#8c72b8", "#628aaa", "#a16b75"];
 const TOKEN_LABEL_MIN_CELL_PX = 30;
+const MAX_TEXT_CACHE_ENTRIES = 512;
+
+function measureTextCached(context: CanvasRenderingContext2D, font: string, text: string): number {
+  context.font = font;
+  let cache = textWidthCache.get(context);
+  if (!cache) {
+    cache = new Map();
+    textWidthCache.set(context, cache);
+  }
+  const key = `${font}\0${text}`;
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+  const width = context.measureText(text).width;
+  if (cache.size >= MAX_TEXT_CACHE_ENTRIES) cache.clear();
+  cache.set(key, width);
+  return width;
+}
 
 function tokenInitial(token: SharedToken) {
   return token.name.trim().charAt(0).toUpperCase() || "?";
@@ -515,8 +553,12 @@ export function drawMap(
   selectedSharedFogVertex: number | null,
   keyboardCursor: MapPoint | null,
   spellHandlesTokenId: string | null = null,
+  remotePreviews?: ReadonlyMap<string, RemoteTokenPreview> | null,
+  cachedSize?: { width: number; height: number } | null,
 ) {
-  const rect = canvas.getBoundingClientRect();
+  const rect = cachedSize && cachedSize.width > 0 && cachedSize.height > 0
+    ? cachedSize
+    : canvas.getBoundingClientRect();
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const width = Math.max(1, Math.floor(rect.width * dpr));
   const height = Math.max(1, Math.floor(rect.height * dpr));
@@ -552,18 +594,36 @@ export function drawMap(
     context.fillRect(screenX(0), screenY(0), state.grid.width * cellSize, state.grid.height * cellSize);
   }
 
-  context.strokeStyle = `rgba(232, 220, 190, ${Math.min(1, Math.max(0, gridOpacity))})`;
-  context.lineWidth = 1;
-  for (let x = 0; x <= state.grid.width; x += 1) {
-    context.beginPath(); context.moveTo(screenX(x), screenY(0)); context.lineTo(screenX(x), screenY(state.grid.height)); context.stroke();
+  const clampedGridOpacity = Math.min(1, Math.max(0, gridOpacity));
+  if (clampedGridOpacity > 0) {
+    context.strokeStyle = `rgba(232, 220, 190, ${clampedGridOpacity})`;
+    context.lineWidth = 1;
+    const gridLeft = screenX(0);
+    const gridRight = screenX(state.grid.width);
+    const gridTop = screenY(0);
+    const gridBottom = screenY(state.grid.height);
+    context.beginPath();
+    for (let x = 0; x <= state.grid.width; x += 1) {
+      const sx = screenX(x);
+      context.moveTo(sx, gridTop);
+      context.lineTo(sx, gridBottom);
+    }
+    for (let y = 0; y <= state.grid.height; y += 1) {
+      const sy = screenY(y);
+      context.moveTo(gridLeft, sy);
+      context.lineTo(gridRight, sy);
+    }
+    context.stroke();
   }
-  for (let y = 0; y <= state.grid.height; y += 1) {
-    context.beginPath(); context.moveTo(screenX(0), screenY(y)); context.lineTo(screenX(state.grid.width), screenY(y)); context.stroke();
-  }
+
+  const activePreviewFor = (tokenId: string): TokenPreview | RemoteTokenPreview | null => {
+    if (preview?.tokenId === tokenId) return preview;
+    return remotePreviews?.get(tokenId) ?? null;
+  };
 
   const coneHints = participant.role === "dm" ? state.tokens.flatMap((token) => {
     if (token.kind !== SPELL_EFFECT_KIND || token.artAsset !== SPELL_CONE_ART || !token.hidden || !token.spellConeDirectionHint) return [];
-    const local = preview?.tokenId === token.id ? preview : null;
+    const local = activePreviewFor(token.id);
     const { x, y } = local ?? token;
     return [{ x, y, directionDegrees: local?.spellConeDirection ?? (token.spellCone ?? DEFAULT_SPELL_CONE).directionDegrees }];
   }) : state.spellConeHints ?? [];
@@ -610,18 +670,45 @@ export function drawMap(
         }
       }
     } else {
-      let mask = fogMaskCanvases.get(canvas);
-      if (!mask) { mask = canvas.ownerDocument.createElement("canvas"); fogMaskCanvases.set(canvas, mask); }
-      const maskWidth = Math.max(1, Math.ceil(rect.width)); const maskHeight = Math.max(1, Math.ceil(rect.height));
-      if (mask.width !== maskWidth || mask.height !== maskHeight) { mask.width = maskWidth; mask.height = maskHeight; }
-      const maskContext = mask.getContext("2d");
-      if (maskContext) {
-        maskContext.clearRect(0, 0, maskWidth, maskHeight); maskContext.fillStyle = "rgb(0, 0, 0)"; maskContext.fillRect(0, 0, maskWidth, maskHeight);
-        maskContext.globalCompositeOperation = "destination-out"; maskContext.fillStyle = "black";
-        for (const polygon of fogPolygons) if (polygon.length >= 3) { maskContext.beginPath(); polygon.forEach((point, index) => index ? maskContext.lineTo(screenX(point.x), screenY(point.y)) : maskContext.moveTo(screenX(point.x), screenY(point.y))); maskContext.closePath(); maskContext.fill(); }
-        for (const circle of serverFog.revealedCircles ?? []) { maskContext.beginPath(); maskContext.arc(screenX(circle.x), screenY(circle.y), circle.radius * geometry.cellSize + 0.75, 0, Math.PI * 2); maskContext.fill(); }
-        maskContext.globalCompositeOperation = "source-over"; context.drawImage(mask, 0, 0, rect.width, rect.height);
+      const maskWidth = Math.max(1, Math.ceil(rect.width));
+      const maskHeight = Math.max(1, Math.ceil(rect.height));
+      let cached = fogMaskCache.get(canvas);
+      const needsRebuild = !cached ||
+        cached.polygons !== fogPolygons ||
+        cached.revealedCircles !== serverFog.revealedCircles ||
+        cached.width !== maskWidth ||
+        cached.height !== maskHeight ||
+        cached.cellSize !== geometry.cellSize ||
+        cached.offsetX !== geometry.offsetX ||
+        cached.offsetY !== geometry.offsetY ||
+        cached.panX !== geometry.panX ||
+        cached.panY !== geometry.panY;
+      const mask = cached?.canvas ?? canvas.ownerDocument.createElement("canvas");
+      if (needsRebuild) {
+        if (mask.width !== maskWidth || mask.height !== maskHeight) { mask.width = maskWidth; mask.height = maskHeight; }
+        const maskContext = mask.getContext("2d");
+        if (maskContext) {
+          maskContext.clearRect(0, 0, maskWidth, maskHeight); maskContext.fillStyle = "rgb(0, 0, 0)"; maskContext.fillRect(0, 0, maskWidth, maskHeight);
+          maskContext.globalCompositeOperation = "destination-out"; maskContext.fillStyle = "black";
+          for (const polygon of fogPolygons) if (polygon.length >= 3) { maskContext.beginPath(); polygon.forEach((point, index) => index ? maskContext.lineTo(screenX(point.x), screenY(point.y)) : maskContext.moveTo(screenX(point.x), screenY(point.y))); maskContext.closePath(); maskContext.fill(); }
+          for (const circle of serverFog.revealedCircles ?? []) { maskContext.beginPath(); maskContext.arc(screenX(circle.x), screenY(circle.y), circle.radius * geometry.cellSize + 0.75, 0, Math.PI * 2); maskContext.fill(); }
+          maskContext.globalCompositeOperation = "source-over";
+        }
+        cached = {
+          canvas: mask,
+          polygons: fogPolygons,
+          revealedCircles: serverFog.revealedCircles,
+          width: maskWidth,
+          height: maskHeight,
+          cellSize: geometry.cellSize,
+          offsetX: geometry.offsetX,
+          offsetY: geometry.offsetY,
+          panX: geometry.panX,
+          panY: geometry.panY,
+        };
+        fogMaskCache.set(canvas, cached);
       }
+      context.drawImage(mask, 0, 0, rect.width, rect.height);
     }
     context.restore();
   }
@@ -672,13 +759,50 @@ export function drawMap(
 
   for (const token of state.tokens) {
     if (token.kind !== SPELL_EFFECT_KIND) continue;
-    const spellPreview = preview?.tokenId === token.id ? preview : null;
+    const spellPreview = activePreviewFor(token.id);
     const position = spellPreview ?? token;
     const x = screenX(position.x);
     const y = screenY(position.y);
     drawSpellEffect(context, token, x, y, cellSize, state.grid.feetPerCell,
       token.artAsset ? tokenArt.get(token.artAsset) ?? null : null,
       animationNow, token.id === selectedTokenId, token.controlledByViewer, spellPreview);
+  }
+
+  if (remotePreviews && remotePreviews.size > 0) {
+    for (const remote of remotePreviews.values()) {
+      if (preview?.tokenId === remote.tokenId) continue;
+      const movingToken = state.tokens.find((token) => token.id === remote.tokenId);
+      if (!movingToken || movingToken.kind === SPELL_EFFECT_KIND) continue;
+      const origin = state.encounter.status === "active"
+        ? movingToken.movementOrigin ?? movingToken
+        : movingToken;
+      if (Math.hypot(remote.x - origin.x, remote.y - origin.y) < 0.05) continue;
+      const startX = screenX(origin.x);
+      const startY = screenY(origin.y);
+      const endX = screenX(remote.x);
+      const endY = screenY(remote.y);
+      const distance = calculateDirectDistance(origin, remote, state.grid.feetPerCell);
+      const overMovement = distance > movingToken.speed + 0.05;
+      const trailColor = overMovement ? "rgba(239, 102, 86, 0.85)" : "rgba(117, 200, 216, 0.85)";
+      const radius = cellSize * tokenRadiusCells(movingToken.size);
+      context.save();
+      context.strokeStyle = trailColor;
+      context.lineWidth = 2;
+      context.setLineDash([4, 5]);
+      context.beginPath();
+      context.arc(screenX(movingToken.x), screenY(movingToken.y), radius * 0.88, 0, Math.PI * 2);
+      context.stroke();
+      context.beginPath();
+      context.moveTo(startX, startY);
+      context.lineTo(endX, endY);
+      context.stroke();
+      context.setLineDash([]);
+      context.fillStyle = trailColor;
+      context.beginPath();
+      context.arc(startX, startY, 4, 0, Math.PI * 2);
+      context.fill();
+      context.restore();
+    }
   }
 
   if (preview && dragOrigin) {
@@ -727,10 +851,13 @@ export function drawMap(
   const tokenLabelObstacles: TokenLabelObstacle[] = [];
   const viewerName = participant.name.toLocaleLowerCase();
   const smallestTokenRadius = geometry.cellSize * tokenRadiusCells("tiny");
+  let labelCacheKeyParts = `${geometry.cellSize.toFixed(3)}|${geometry.offsetX.toFixed(1)}|${geometry.offsetY.toFixed(1)}|${geometry.panX.toFixed(3)}|${geometry.panY.toFixed(3)}|${rect.width.toFixed(0)}x${rect.height.toFixed(0)}|${selectedTokenId ?? ""}|${state.encounter.activeInitiativeOrder ?? ""}`;
   for (const token of state.tokens) {
     if (token.kind === SPELL_EFFECT_KIND) continue;
     const index = tokenLabelObstacles.length;
-    const position = preview?.tokenId === token.id ? preview : token;
+    const tokenPreview = activePreviewFor(token.id);
+    const position = tokenPreview ?? token;
+    const isRemoteMoving = Boolean(tokenPreview && preview?.tokenId !== token.id);
     const owned = token.controller.name.toLocaleLowerCase() === viewerName;
     const active = token.initiativeOrder !== null && token.initiativeOrder === state.encounter.activeInitiativeOrder;
     const selected = token.id === selectedTokenId;
@@ -742,10 +869,12 @@ export function drawMap(
     const y = screenY(position.y);
     const radius = cellSize * tokenRadiusCells(token.size);
     tokenLabelObstacles.push({ tokenId: token.id, x, y, radius });
+    labelCacheKeyParts += `;${token.id}:${token.name}:${x.toFixed(1)},${y.toFixed(1)},${radius.toFixed(1)}`;
     const hasLargeFootprint = token.size === "large" || token.size === "huge" || token.size === "gargantuan";
     context.save();
     if (token.hidden) context.globalAlpha *= 0.48;
     if (down) context.globalAlpha *= 0.55;
+    if (isRemoteMoving) context.globalAlpha *= 0.92;
     context.shadowColor = "rgba(0,0,0,.45)";
     context.shadowBlur = showColoredTokenCenters ? 10 : 5;
     context.fillStyle = showColoredTokenCenters
@@ -774,6 +903,16 @@ export function drawMap(
       context.strokeStyle = owned ? "#fff1ba" : active ? "#ffe29a" : "#f0d0a0";
       context.lineWidth = hasLargeFootprint ? Math.max(0.5, radius * 0.025) : Math.max(1, radius * 0.05);
       context.beginPath(); context.arc(x, y, radius, 0, Math.PI * 2); context.stroke();
+    }
+    if (isRemoteMoving) {
+      context.save();
+      context.strokeStyle = "#75c8d8";
+      context.lineWidth = 2;
+      context.setLineDash([4, 3]);
+      context.beginPath();
+      context.arc(x, y, radius + Math.max(2.5, smallestTokenRadius * 0.2), 0, Math.PI * 2);
+      context.stroke();
+      context.restore();
     }
 
     if (health && showHealthRings) {
@@ -826,38 +965,39 @@ export function drawMap(
     if (geometry.cellSize >= TOKEN_LABEL_MIN_CELL_PX || selected) {
       const label = token.name.length > 16 ? `${token.name.slice(0, 15)}…` : token.name;
       const fontSize = Math.max(9, Math.min(13, geometry.cellSize * 0.23));
-      context.font = `650 ${fontSize}px ui-sans-serif, system-ui`;
+      const font = `650 ${fontSize}px ui-sans-serif, system-ui`;
       tokenLabelRequests.push({
         tokenId: token.id,
         text: label,
         tokenX: x,
         tokenY: y,
         radius: radius * 1.12,
-        width: context.measureText(label).width + fontSize * 0.7,
+        width: measureTextCached(context, font, label) + fontSize * 0.7,
         height: fontSize * 1.44,
         priority: selected ? 300 : active ? 200 : owned ? 100 : 0,
         selected,
       });
       tokenLabelStyles.set(token.id, { active, owned, hidden: token.hidden });
     }
-    const altitude = preview?.tokenId === token.id ? preview.altitude : token.altitude;
+    const altitude = tokenPreview ? tokenPreview.altitude : token.altitude;
     if (altitude > 0) {
       const label = `↑ ${altitude} ft`;
       const fontSize = Math.max(10, Math.min(13, geometry.cellSize * 0.24));
+      const font = `750 ${fontSize}px ui-sans-serif, system-ui`;
       context.globalAlpha = 1;
-      context.font = `750 ${fontSize}px ui-sans-serif, system-ui`;
       context.textAlign = "center";
       context.textBaseline = "middle";
       const labelY = y - radius - fontSize * 0.8;
-      const labelWidth = context.measureText(label).width + fontSize * 0.9;
+      const labelWidth = measureTextCached(context, font, label) + fontSize * 0.9;
       reservedLabelRectangles.push({
         x: x - labelWidth / 2,
         y: labelY - fontSize * 0.72,
         width: labelWidth,
         height: fontSize * 1.44,
       });
+      labelCacheKeyParts += `^${altitude}`;
       context.fillStyle = "rgba(16, 28, 38, 0.94)";
-      context.strokeStyle = preview?.tokenId === token.id ? "#f5c65c" : "rgba(150, 211, 235, 0.9)";
+      context.strokeStyle = tokenPreview ? "#f5c65c" : "rgba(150, 211, 235, 0.9)";
       context.lineWidth = 1.25;
       context.beginPath();
       context.roundRect(x - labelWidth / 2, labelY - fontSize * 0.72, labelWidth, fontSize * 1.44, fontSize * 0.4);
@@ -875,7 +1015,15 @@ export function drawMap(
     width: geometry.visibleWidth * geometry.cellSize,
     height: geometry.visibleHeight * geometry.cellSize,
   };
-  for (const placement of layoutTokenLabels(tokenLabelRequests, tokenLabelObstacles, mapBounds, reservedLabelRectangles)) {
+  let cachedLayout = labelLayoutCache.get(canvas);
+  if (!cachedLayout || cachedLayout.key !== labelCacheKeyParts) {
+    cachedLayout = {
+      key: labelCacheKeyParts,
+      placements: layoutTokenLabels(tokenLabelRequests, tokenLabelObstacles, mapBounds, reservedLabelRectangles),
+    };
+    labelLayoutCache.set(canvas, cachedLayout);
+  }
+  for (const placement of cachedLayout.placements) {
     const style = tokenLabelStyles.get(placement.tokenId);
     if (!style) continue;
     const centerX = placement.x + placement.width / 2;

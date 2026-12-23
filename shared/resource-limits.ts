@@ -24,6 +24,7 @@ export const MAX_CATALOG_FAMILIES = 128;
 export const MAX_COMBAT_ACTIONS_PER_OWNER = 24;
 export const MAX_INITIATIVE_GROUP_TOKENS = 100;
 export const MAX_SHARED_FOG_INPUT_POINTS = 100;
+export const MAX_LIVE_PREVIEWS_PER_ENCOUNTER = 64;
 
 export const CATALOG_IMAGE_MAX_ENCODED_CHARACTERS = 2_800_000;
 export const CATALOG_IMAGE_MAX_BYTES = 2_000_000;
@@ -46,6 +47,8 @@ export const RATE_LIMIT_POLICIES = Object.freeze({
   campaignWrite: { limit: 20, windowMs: 60_000 },
   anonymousProjection: { limit: 20, windowMs: 60_000 },
   authenticatedProjection: { limit: 180, windowMs: 60_000 },
+  livePoll: { limit: 600, windowMs: 60_000 },
+  livePreview: { limit: 720, windowMs: 60_000 },
   join: { limit: 30, windowMs: 60_000 },
   encounterWrite: { limit: 180, windowMs: 60_000 },
   tokenMove: { limit: 120, windowMs: 60_000 },

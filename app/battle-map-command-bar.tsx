@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type RefObject } from "react";
+import { memo, useState, type RefObject } from "react";
 import { actionDamageTypes, damageBreakdown } from "@/shared/combat-rolling";
 import IconActionButton from "@/app/icon-action-button";
 import { Icon, UiSettingsMenu, type IconName } from "@/app/battle-map-ui";
@@ -70,7 +70,7 @@ function proposalStatusLabel(status: EncounterState["damageProposals"][number]["
   return "No damage applied";
 }
 
-export function BattleMapCommandBar(props: CommandBarProps) {
+function BattleMapCommandBarInner(props: CommandBarProps) {
   const [combatLogOpen, setCombatLogOpen] = useState(false);
   const [readCombatRollIds, setReadCombatRollIds] = useState<Set<string>>(() => new Set(props.state.combatRolls.map((roll) => roll.id)));
   const [roundEditorOpen, setRoundEditorOpen] = useState(false);
@@ -142,3 +142,29 @@ export function BattleMapCommandBar(props: CommandBarProps) {
     </div>
   </div>;
 }
+
+export const BattleMapCommandBar = memo(BattleMapCommandBarInner, (prev, next) =>
+  prev.participant === next.participant &&
+  prev.state === next.state &&
+  prev.annotationMode === next.annotationMode &&
+  prev.editingSharedFog === next.editingSharedFog &&
+  prev.chatOpen === next.chatOpen &&
+  prev.chatMinimized === next.chatMinimized &&
+  prev.chatUnreadTotal === next.chatUnreadTotal &&
+  prev.paletteOpen === next.paletteOpen &&
+  prev.spellPaletteOpen === next.spellPaletteOpen &&
+  prev.busy === next.busy &&
+  prev.viewport.fit === next.viewport.fit &&
+  Math.round(prev.effectiveZoom * 100) === Math.round(next.effectiveZoom * 100) &&
+  prev.connection === next.connection &&
+  prev.connectionLabel === next.connectionLabel &&
+  prev.connectionTooltip === next.connectionTooltip &&
+  prev.gridOpacity === next.gridOpacity &&
+  prev.showColoredTokenCenters === next.showColoredTokenCenters &&
+  prev.showHealthRings === next.showHealthRings &&
+  prev.sidebarOpen === next.sidebarOpen &&
+  prev.presenting === next.presenting &&
+  prev.durableAnnotationCount === next.durableAnnotationCount &&
+  prev.onToggleChat === next.onToggleChat &&
+  prev.beyond20?.identityId === next.beyond20?.identityId,
+);

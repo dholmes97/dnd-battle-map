@@ -259,7 +259,10 @@ export default function BattleMapPrototype() {
   }, []);
 
 
-  const controlledTokens = state?.tokens.filter((token) => token.controlledByViewer) ?? [];
+  const controlledTokens = useMemo(
+    () => state?.tokens.filter((token) => token.controlledByViewer) ?? [],
+    [state?.tokens],
+  );
   const playerCharacter = participant?.role === "player"
     ? controlledTokens.find((token) => token.kind === "character" && !token.summonerTokenId) ?? null
     : null;
@@ -267,7 +270,10 @@ export default function BattleMapPrototype() {
     ? playerCharacter?.id ?? ""
     : placementSummonerId;
   const effectiveSelectedTokenId = selectedTokenId ?? controlledTokens[0]?.id ?? null;
-  const selectedToken = state?.tokens.find((token) => token.id === effectiveSelectedTokenId) ?? null;
+  const selectedToken = useMemo(
+    () => state?.tokens.find((token) => token.id === effectiveSelectedTokenId) ?? null,
+    [effectiveSelectedTokenId, state?.tokens],
+  );
   const selectedMapNote = participant?.role === "dm" && selectedMapNoteId
     ? state?.encounter.mapPackage?.notes.find((note) => note.id === selectedMapNoteId) ?? null
     : null;
@@ -617,6 +623,7 @@ export default function BattleMapPrototype() {
     ),
     onUpdateSharedFog: updateSharedFogOptimistically,
     onAttackTarget: openAttackTarget,
+    onPreviewChange: encounterSync.broadcastPreview,
   });
   const {
     preview,
@@ -662,7 +669,7 @@ export default function BattleMapPrototype() {
     state, participant, preview, spellHandlesTokenId, placementPreview, spellPlacementPreview, dragOrigin, viewport,
     selectedTokenId: effectiveSelectedTokenId, selectedMapNoteId, gridOpacity,
     showColoredTokenCenters, showHealthRings, sharedFogPreview, selectedSharedFogVertex, keyboardCursor,
-    pingStartedAtRef, canvasRef,
+    pingStartedAtRef, canvasRef, subscribeRemotePreviews: encounterSync.subscribeRemotePreviews,
   });
 
   const togglePresenting = useCallback(() => {
@@ -712,6 +719,35 @@ export default function BattleMapPrototype() {
     return () => window.removeEventListener("keydown", onShortcut);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [participant?.role, presenting, togglePresenting, state]);
+
+  const toggleChat = useCallback(() => {
+    if (!chatOpen) {
+      markChatChannelRead(activeChatChannel);
+      setChatOpen(true);
+      setChatMinimized(false);
+      chatShouldStickRef.current = true;
+    } else if (chatMinimized) {
+      markChatChannelRead(activeChatChannel);
+      setChatMinimized(false);
+      chatShouldStickRef.current = true;
+    } else {
+      markChatChannelRead(activeChatChannel);
+      setChatOpen(false);
+    }
+  }, [activeChatChannel, chatMinimized, chatOpen, chatShouldStickRef, markChatChannelRead, setChatMinimized, setChatOpen]);
+
+  const inCombat = state?.encounter.status === "active";
+  const rosterRows = useMemo(
+    () => state ? buildRosterRows(state.tokens, inCombat, expandedGroups) as RosterRow[] : [],
+    [expandedGroups, inCombat, state],
+  );
+  const activeTurnMembers = useMemo(
+    () => state
+      ? state.tokens.filter((token) => token.kind !== SPELL_EFFECT_KIND &&
+          token.initiativeOrder !== null && token.initiativeOrder === state.encounter.activeInitiativeOrder)
+      : [],
+    [state],
+  );
 
   if (appView === "login" || !signedInIdentity) {
     return <JoinScreen error={error} identities={JOIN_IDENTITIES} loading={authLoading}
@@ -871,10 +907,6 @@ export default function BattleMapPrototype() {
     {lightboxHandout?.available ? <HandoutLightbox participant={participant} encounterCode={state.encounter.code} handout={lightboxHandout} fitMode={handoutFitMode} onFitModeChange={setHandoutFitMode} onClose={() => setLightboxHandout(null)} /> : null}
   </>;
 
-  const inCombat = state.encounter.status === "active";
-  const rosterRows = buildRosterRows(state.tokens, inCombat, expandedGroups) as RosterRow[];
-  const activeTurnMembers = state.tokens.filter((token) => token.kind !== SPELL_EFFECT_KIND &&
-    token.initiativeOrder !== null && token.initiativeOrder === state.encounter.activeInitiativeOrder);
   const activeOwnTurnToken = activeTurnMembers.find((token) =>
     token.controlledByViewer && !token.turnComplete) ?? null;
   const activeOwnTurnIsGroup = activeTurnMembers.length > 1;
@@ -912,7 +944,7 @@ export default function BattleMapPrototype() {
         onAnnotationMode={(mode) => { if (mode === "ping") enablePingAudio(); setAnnotationMode(mode); }}
         onToggleFogEditor={() => { toggleSharedFogEditing(); setAnnotationMode("move"); }}
         onRequestClearAnnotations={() => setClearAnnotationsConfirmOpen(true)}
-        onToggleChat={() => { if (!chatOpen) { markChatChannelRead(activeChatChannel); setChatOpen(true); setChatMinimized(false); chatShouldStickRef.current = true; } else if (chatMinimized) { markChatChannelRead(activeChatChannel); setChatMinimized(false); chatShouldStickRef.current = true; } else { markChatChannelRead(activeChatChannel); setChatOpen(false); } }}
+        onToggleChat={toggleChat}
         onToggleCreatures={() => { setPaletteOpen((open) => !open); setSpellPaletteOpen(false); setArmedSpellId(null); clearSpellPlacementPreview(); setAnnotationMode("move"); }}
         onToggleSpells={() => { setSpellPaletteOpen((open) => !open); setPaletteOpen(false); setArmedCreatureId(null); clearCreaturePlacementPreview(); setAnnotationMode("move"); }}
         onOpenDashboard={returnToCampaignHome}

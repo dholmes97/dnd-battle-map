@@ -59,6 +59,7 @@ export type ParticipantRow = {
   authenticated_actor_identity_id?: string | null;
   qa_persona?: string | null;
   campaign_membership_id?: string | null;
+  last_seen_at?: number | null;
 };
 export type EffectRow = { id: string; token_id: string; name: string; effect_type: string; duration_rounds: number | null; expires_round: number | null; reminder_timing: string };
 export type AnnotationRow = { id: string; annotation_type: SharedAnnotation["type"]; x: number; y: number; x2: number | null; y2: number | null; color: string; label: string | null; created_by: string; expires_at: number | null };

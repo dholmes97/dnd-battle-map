@@ -11,6 +11,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -202,8 +203,12 @@ export default function MapWorkshop({ activeMapPackage, draftMapPackage, mapImag
     };
     renderMapPackageToContext(context, renderedMap, images, cellWidth, cellHeight, geometry.offsetX, geometry.offsetY, true);
     context.strokeStyle = "rgba(241, 229, 198, 0.2)"; context.lineWidth = 1;
-    for (let x = 0; x <= map.width; x += 1) { context.beginPath(); context.moveTo(screenX(x), geometry.offsetY); context.lineTo(screenX(x), geometry.offsetY + map.height * cellHeight); context.stroke(); }
-    for (let y = 0; y <= map.height; y += 1) { context.beginPath(); context.moveTo(geometry.offsetX, screenY(y)); context.lineTo(geometry.offsetX + map.width * cellWidth, screenY(y)); context.stroke(); }
+    const gridBottom = geometry.offsetY + map.height * cellHeight;
+    const gridRight = geometry.offsetX + map.width * cellWidth;
+    context.beginPath();
+    for (let x = 0; x <= map.width; x += 1) { const sx = screenX(x); context.moveTo(sx, geometry.offsetY); context.lineTo(sx, gridBottom); }
+    for (let y = 0; y <= map.height; y += 1) { const sy = screenY(y); context.moveTo(geometry.offsetX, sy); context.lineTo(gridRight, sy); }
+    context.stroke();
     if (map.fog.mode === "shared") {
       context.save();
       context.beginPath();
@@ -266,18 +271,22 @@ export default function MapWorkshop({ activeMapPackage, draftMapPackage, mapImag
     }
   }, [fogCirclePreview, images, keyboardCursor, map, pendingLabel, pendingNote, selectedFogBlocker, selectedFogVertex, selectedLabel, selectedNote, wallPreview]);
 
+  const drawLatest = useEffectEvent(() => draw());
   useEffect(() => {
     draw();
+  }, [draw]);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     let frameId = 0;
     const observer = new ResizeObserver(() => {
       window.cancelAnimationFrame(frameId);
-      frameId = window.requestAnimationFrame(() => draw());
+      frameId = window.requestAnimationFrame(() => drawLatest());
     });
     observer.observe(canvas.parentElement ?? canvas);
     return () => { observer.disconnect(); window.cancelAnimationFrame(frameId); };
-  }, [draw]);
+  }, []);
 
   const remember = (before: MapPackage) => {
     undoRef.current = [...undoRef.current.slice(-(HISTORY_LIMIT - 1)), cloneMapPackage(before)]; redoRef.current = []; setHistoryCounts({ undo: undoRef.current.length, redo: 0 });

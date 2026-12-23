@@ -2,6 +2,7 @@ export const LIVE_POLL_MIN_DELAY_MS = 250;
 export const LIVE_POLL_ACTIVE_MAX_DELAY_MS = 750;
 export const LIVE_POLL_IDLE_MAX_DELAY_MS = 8_000;
 export const LIVE_POLL_JITTER_RATIO = 0.1;
+export const LIVE_POLL_MOTION_DELAY_MS = 100;
 
 export type LivePollingMode = "active" | "idle";
 
@@ -52,4 +53,17 @@ export function scheduleAfterPoll(
 
 export function livePollingMode(status: "setup" | "active" | "paused"): LivePollingMode {
   return status === "active" ? "active" : "idle";
+}
+
+export function scheduleAfterLivePoll(
+  unchangedPolls: number,
+  changed: boolean,
+  hasActiveMotion: boolean,
+  mode: LivePollingMode = "active",
+  seed = "participant",
+): LivePollingSchedule {
+  if (hasActiveMotion) {
+    return { unchangedPolls: 0, delayMs: LIVE_POLL_MOTION_DELAY_MS };
+  }
+  return scheduleAfterPoll(unchangedPolls, changed, mode, seed);
 }
