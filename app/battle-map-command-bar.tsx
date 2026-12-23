@@ -64,10 +64,15 @@ function combatOutcomeLabel(outcome: EncounterState["combatRolls"][number]["outc
   return outcome === "hit" ? "Hit" : "Miss";
 }
 
-function proposalStatusLabel(status: EncounterState["damageProposals"][number]["status"]) {
+function proposalStatusLabel(proposal: EncounterState["damageProposals"][number], isDm: boolean) {
+  const { status, finalDamage, rolledDamage } = proposal;
   if (status === "pending") return "Pending approval";
-  if (status === "applied") return "Damage applied";
-  return "No damage applied";
+  if (status === "rejected" || status === "cancelled") return "No damage applied";
+  if (isDm && status === "immune") return "Immune · 0 damage applied";
+  if (isDm && finalDamage !== null && (status === "adjusted" || finalDamage !== rolledDamage)) {
+    return `${finalDamage} damage applied`;
+  }
+  return "Damage applied";
 }
 
 function BattleMapCommandBarInner(props: CommandBarProps) {
@@ -114,7 +119,24 @@ function BattleMapCommandBarInner(props: CommandBarProps) {
         <button type="button" className={`icon-tool${combatLogOpen ? " tool-active" : ""}`} aria-label={unreadCombatRollCount > 0 ? `Combat Log, ${unreadCombatRollCount} unread ${unreadCombatRollCount === 1 ? "roll" : "rolls"}` : "Combat Log"} aria-controls="combat-log-panel" aria-expanded={combatLogOpen} data-tooltip="Combat Log" onClick={toggleCombatLog}><Icon name="combatLog" />{unreadCombatRollCount > 0 ? <span className="combat-log-count" aria-hidden="true">{Math.min(99, unreadCombatRollCount)}</span> : null}</button>
         {combatLogOpen ? <section id="combat-log-panel" className="toolbar-popover combat-log-panel" aria-label="Combat Log">
           <header><span><small>Combat Log</small><strong>{state.combatRolls.length ? `${state.combatRolls.length} ${state.combatRolls.length === 1 ? "roll" : "rolls"}` : "No rolls yet"}</strong></span><IconActionButton variant="close" label="Close Combat Log" onClick={closeCombatLog} /></header>
-          <div className="combat-log-scroll">{state.combatRolls.length ? <ol>{state.combatRolls.map((roll) => { const proposal = state.damageProposals.find((item) => item.rollId === roll.id); return <li key={roll.id}><strong>{roll.attackerName} → {roll.targetName}</strong><span>{roll.action.name}</span><small>{combatOutcomeLabel(roll.outcome)}{roll.damageTotal === null ? "" : ` · ${roll.damageTotal} ${roll.rollPrivacy === "dm-summary" ? "damage" : actionDamageTypes(roll.action)}`}{proposal ? ` · ${proposalStatusLabel(proposal.status)}` : ""}</small>{roll.damageTotal !== null && roll.rollPrivacy !== "dm-summary" && roll.action.extraDamage?.length ? <small>{damageBreakdown(roll.action, roll.damageDice, roll.outcome === "critical").map((part) => `${part.total} ${part.damageType}`).join(" + ")}</small> : null}</li>; })}</ol> : <p>No combat rolls have been made.</p>}</div>
+          <div className="combat-log-scroll">
+            {state.combatRolls.length ? <ol>{state.combatRolls.map((roll) => {
+              const proposal = state.damageProposals.find((item) => item.rollId === roll.id);
+              const summary = roll.rollPrivacy === "dm-summary";
+              const showBreakdown = roll.damageTotal !== null && !summary && roll.action.extraDamage?.length;
+              return <li key={roll.id}>
+                <strong>{roll.attackerName} → {roll.targetName}</strong>
+                <span>{roll.action.name}</span>
+                <small>
+                  {combatOutcomeLabel(roll.outcome)}
+                  {roll.damageTotal !== null && ` · ${roll.damageTotal} ${summary ? "damage" : actionDamageTypes(roll.action)}`}
+                  {proposal && ` · ${proposalStatusLabel(proposal, participant.role === "dm")}`}
+                </small>
+                {showBreakdown ? <small>{damageBreakdown(roll.action, roll.damageDice, roll.outcome === "critical")
+                  .map((part) => `${part.total} ${part.damageType}`).join(" + ")}</small> : null}
+              </li>;
+            })}</ol> : <p>No combat rolls have been made.</p>}
+          </div>
         </section> : null}
       </div>
       <button className={`icon-tool${props.paletteOpen ? " tool-active" : ""}`} aria-label="Creature palette" data-tooltip="Creature palette" aria-pressed={props.paletteOpen} onClick={props.onToggleCreatures}><Icon name="creatures" /></button>

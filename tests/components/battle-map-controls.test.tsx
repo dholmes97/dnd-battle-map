@@ -49,6 +49,26 @@ describe("BattleMapCommandBar", () => {
     expect(close.querySelector("svg.icon-action-glyph")).toBeTruthy();
     expect(close.textContent).toBe("");
   });
+  it.each([
+    [dm, "adjusted", 4, "8 slashing · 4 damage applied"],
+    [dm, "applied", 4, "8 slashing · 4 damage applied"],
+    [dm, "adjusted", 0, "8 slashing · 0 damage applied"],
+    [dm, "immune", 0, "8 slashing · Immune · 0 damage applied"],
+    [dm, "rejected", 0, "8 slashing · No damage applied"],
+    [player, "applied", 4, "4 damage · Damage applied"],
+  ] as const)("shows the correct combat log ruling for %s %s %i", async (participant, status, finalDamage, expected) => {
+    const summary = participant.role === "player";
+    const roll = {
+      id: "roll", attackerName: "Goblin", targetName: "Scout", outcome: "hit",
+      action: { name: "Scimitar", damageType: "slashing" },
+      rollPrivacy: summary ? "dm-summary" : "dm-private", damageTotal: summary ? finalDamage : 8,
+    };
+    const proposal = { rollId: roll.id, status, rolledDamage: roll.damageTotal, finalDamage };
+    commandBar({ participant, state: { ...state, combatRolls: [roll], damageProposals: [proposal] } as EncounterState });
+    await userEvent.click(screen.getByRole("button", { name: "Combat Log" }));
+    expect(screen.getByRole("region", { name: "Combat Log" }).querySelector("li small")?.textContent)
+      .toBe(`Hit · ${expected}`);
+  });
   it("counts only new combat rolls and marks them read when the log opens", async () => {
     const existingRoll = { id: "roll-1", attackerName: "Dar'eleth", targetName: "Goblin", outcome: "miss", damageTotal: null, action: { name: "Longsword +1", damageType: "slashing" } };
     const props = commandBar({ state: { ...state, combatRolls: [existingRoll] } as EncounterState });
